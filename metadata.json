@@ -1,0 +1,8 @@
+{
+  "name": "KODRA",
+  "description": "QR Code Infrastructure for Modern Brands — high-precision QR code generator with batch processing, custom geometry, and vector exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
