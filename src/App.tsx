@@ -14,8 +14,19 @@ import { PreviewExportPanel } from './components/PreviewExportPanel';
 import { ShowcaseSections } from './components/ShowcaseSections';
 import { Toast } from './components/Toast';
 import { UpgradeModal, UpgradeReason } from './components/UpgradeModal';
-import { getStoredSession, signOutLocal } from './lib/authService';
+import {
+  refreshAuthUser,
+  resendVerificationEmail,
+  signOutAccount,
+  subscribeToAuthState,
+} from './lib/authService';
 import { getShortFirstName } from './lib/authValidation';
+import {
+  deleteUserQrLink,
+  loadUserQrLinks,
+  replaceUserQrLinksBatch,
+  saveUserQrLink,
+} from './lib/qrRepository';
 import {
   DEFAULT_QR_ITEMS,
   DEFAULT_STYLE_CONFIG,
@@ -49,7 +60,8 @@ export default function App() {
   const [style, setStyle] = useState<QrStyleConfig>(DEFAULT_STYLE_CONFIG);
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('png');
 
-  const [user, setUser] = useState<AuthUser | null>(() => getStoredSession());
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthModalMode>('signin');
   const [authReason, setAuthReason] = useState<AuthModalReason>('nav');
@@ -86,6 +98,48 @@ export default function App() {
 
   const limit = getPlanLimit(tier);
   const isAuthenticated = user !== null;
+  const canPersistCloud = Boolean(user && user.emailVerified);
+
+  // Subscribe to Firebase Authentication state changes
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthState((nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, []);
+
+  // Load saved QR links from Firestore once per signed-in verified user
+  const loadedUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || !user.emailVerified) {
+      loadedUidRef.current = null;
+      return;
+    }
+    if (loadedUidRef.current === user.id) return;
+    loadedUidRef.current = user.id;
+
+    let cancelled = false;
+    void loadUserQrLinks(user.id)
+      .then((cloudItems) => {
+        if (cancelled) return;
+        if (cloudItems.length > 0) {
+          setItems(cloudItems);
+          setActiveIndex(0);
+          if (cloudItems.length > FREE_LIMIT) {
+            setTier('pro');
+          }
+        }
+      })
+      .catch((error) => {
+        console.error('Failed to load saved QR links:', error);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
 
   const openAuthModal = (
     reason: AuthModalReason,
@@ -103,11 +157,43 @@ export default function App() {
     setPendingAction(null);
   };
 
+  const handleResendVerification = () => {
+    void resendVerificationEmail().then((res) => {
+      if (res.ok && res.data) {
+        showToast(`Verification email sent to ${res.data.email}.`);
+      } else {
+        showToast(res.error || 'Could not send verification email.');
+      }
+    });
+  };
+
+  const handleRefreshVerification = () => {
+    void refreshAuthUser().then((res) => {
+      if (res.ok && res.data) {
+        setUser(res.data);
+        if (res.data.emailVerified) {
+          loadedUidRef.current = null;
+          showToast('Email verified. Cloud QR sync is now active.');
+        } else {
+          showToast('Email is not verified yet. Please check your inbox.');
+        }
+      } else {
+        showToast(res.error || 'Unable to refresh account status.');
+      }
+    });
+  };
+
   const handleSignOut = () => {
-    signOutLocal();
-    setUser(null);
-    setAutoExportRequest(null);
-    showToast('You have signed out.');
+    void signOutAccount()
+      .then(() => {
+        loadedUidRef.current = null;
+        setUser(null);
+        setAutoExportRequest(null);
+        showToast('You have signed out.');
+      })
+      .catch(() => {
+        showToast('Unable to sign out right now. Please try again.');
+      });
   };
 
   const handleAuthenticated = (
@@ -129,6 +215,11 @@ export default function App() {
         );
         setItems((prev) => [...prev, newItem]);
         setActiveIndex(items.length);
+        if (nextUser.emailVerified) {
+          void saveUserQrLink(nextUser.id, newItem).catch((err) => {
+            console.error('Failed to save QR link:', err);
+          });
+        }
         showToast(`Signed in as ${shortName}. Added a new link slot.`);
       } else {
         showToast(`Signed in as ${shortName}.`);
@@ -152,9 +243,13 @@ export default function App() {
     }
 
     if (action === 'signup') {
-      showToast(`Account created. Welcome to KODRA, ${shortName}.`);
+      showToast(
+        nextUser.emailVerified
+          ? `Account created. Welcome to KODRA, ${shortName}.`
+          : `Account created, ${shortName}. Please verify your email to sync links to the cloud.`
+      );
     } else if (action === 'google') {
-      showToast(`Signed in with Google preview as ${shortName}.`);
+      showToast(`Signed in with Google as ${shortName}.`);
     } else {
       showToast(`Welcome back, ${shortName}.`);
     }
@@ -194,12 +289,24 @@ export default function App() {
     );
     setItems((prev) => [...prev, newItem]);
     setActiveIndex(items.length);
+    if (canPersistCloud && user) {
+      void saveUserQrLink(user.id, newItem).catch((err) => {
+        console.error('Failed to save QR link:', err);
+      });
+    }
   };
 
   const handleUpdateItem = (id: string, patch: Partial<QrItem>) => {
     setItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
     );
+  };
+
+  const handleCommitItem = (item: QrItem) => {
+    if (!canPersistCloud || !user) return;
+    void saveUserQrLink(user.id, item).catch((err) => {
+      console.error('Failed to save edited QR link:', err);
+    });
   };
 
   const handleRemoveItem = (id: string) => {
@@ -211,11 +318,22 @@ export default function App() {
     } else if (removeIdx >= 0 && removeIdx < activeIndex) {
       setActiveIndex((prev) => Math.max(0, prev - 1));
     }
+    if (canPersistCloud && user) {
+      void deleteUserQrLink(user.id, id).catch((err) => {
+        console.error('Failed to delete QR link:', err);
+      });
+    }
   };
 
   const handleReplaceQueue = (newItems: QrItem[]) => {
+    const previousIds = items.map((item) => item.id);
     setItems(newItems);
     setActiveIndex(0);
+    if (canPersistCloud && user) {
+      void replaceUserQrLinksBatch(user.id, newItems, previousIds).catch((err) => {
+        console.error('Failed to sync bulk QR links:', err);
+      });
+    }
   };
 
   const handleStyleChange = (patch: Partial<QrStyleConfig>) => {
@@ -232,9 +350,12 @@ export default function App() {
       <Navbar
         tier={tier}
         user={user}
+        authReady={authReady}
         onTierChange={handleTierChange}
         onOpenUpgrade={() => openUpgradeModal('nav')}
         onOpenAuth={() => openAuthModal('nav', 'signin')}
+        onResendVerification={handleResendVerification}
+        onRefreshVerification={handleRefreshVerification}
         onSignOut={handleSignOut}
       />
 
@@ -311,6 +432,7 @@ export default function App() {
                   onRequireAuth={() =>
                     openAuthModal('add-link', 'signin', { type: 'add-link' })
                   }
+                  onCommitItem={handleCommitItem}
                 />
 
                 <CustomizationPanel

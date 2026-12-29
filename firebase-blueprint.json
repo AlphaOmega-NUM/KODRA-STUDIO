@@ -1,0 +1,105 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private account profile stored exclusively for the authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full display name shown in the account menu.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address (PII, owner-only read).",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "provider": {
+          "type": "string",
+          "description": "Authentication provider used for the profile.",
+          "enum": ["google", "password"]
+        },
+        "plan": {
+          "type": "string",
+          "description": "Subscription tier locked to free on client creation.",
+          "enum": ["free", "pro"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "provider", "plan", "createdAt", "updatedAt"]
+    },
+    "QrLink": {
+      "title": "QrLink",
+      "description": "Saved QR destination link entry inside the authenticated user's private workspace subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this QR link.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Normalized HTTP or HTTPS destination URL encoded into the QR code.",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https?://.+"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional filename label for the exported QR asset.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the QR link was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the QR link was last modified."
+        }
+      },
+      "required": ["ownerId", "url", "label", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private owner-only user profile document containing PII email."
+    },
+    "/users/{userId}/qrLinks/{linkId}": {
+      "schema": {
+        "$ref": "#/entities/QrLink"
+      },
+      "description": "Saved QR link queue entries owned exclusively by the parent userId."
+    }
+  }
+}

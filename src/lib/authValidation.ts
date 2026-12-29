@@ -1,8 +1,6 @@
-import { AuthFieldErrors, StoredAuthAccount } from './types';
+import { AuthFieldErrors } from './types';
 
 export const MIN_PASSWORD_LENGTH = 8;
-export const DEFAULT_GOOGLE_PREVIEW_EMAIL = 'alex.morgan@kodra.io';
-export const DEFAULT_GOOGLE_PREVIEW_NAME = 'Alex Morgan';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -81,14 +79,6 @@ export function validateResetForm(input: { email: string }): AuthFieldErrors {
   return errors;
 }
 
-export function findAccountByEmail(
-  accounts: StoredAuthAccount[],
-  email: string
-): StoredAuthAccount | undefined {
-  const target = normalizeEmail(email);
-  return accounts.find((account) => normalizeEmail(account.email) === target);
-}
-
 export function getUserInitials(name: string, email?: string): string {
   const parts = name
     .trim()
@@ -131,7 +121,7 @@ export function deriveNameFromEmail(email: string): string {
     .split(/[._-]+/)
     .map((t) => t.trim())
     .filter(Boolean);
-  if (tokens.length === 0) return DEFAULT_GOOGLE_PREVIEW_NAME;
+  if (tokens.length === 0) return 'KODRA User';
   return tokens
     .slice(0, 3)
     .map((token) => token.charAt(0).toUpperCase() + token.slice(1))

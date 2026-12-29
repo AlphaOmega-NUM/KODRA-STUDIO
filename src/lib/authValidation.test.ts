@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   deriveNameFromEmail,
-  findAccountByEmail,
   getShortFirstName,
   getUserInitials,
   hasValidPasswordLength,
@@ -13,11 +12,10 @@ import {
   validateSignInForm,
   validateSignUpForm,
 } from './authValidation';
-import { StoredAuthAccount } from './types';
 
 test('normalizeEmail and isValidEmail handle whitespace and format checks', () => {
-  assert.equal(normalizeEmail('  Alex.Morgan@KODRA.io  '), 'alex.morgan@kodra.io');
-  assert.equal(isValidEmail('alex@kodra.io'), true);
+  assert.equal(normalizeEmail('  Jordan.Lee@KODRA.io  '), 'jordan.lee@kodra.io');
+  assert.equal(isValidEmail('jordan@kodra.io'), true);
   assert.equal(isValidEmail('not-an-email'), false);
   assert.equal(isValidEmail('missing@domain'), false);
   assert.equal(isValidEmail(''), false);
@@ -39,7 +37,7 @@ test('validateSignInForm flags invalid email and missing password', () => {
   assert.equal(badEmail.password, undefined);
 
   const valid = validateSignInForm({
-    email: 'alex@kodra.io',
+    email: 'jordan@kodra.io',
     password: 'password123',
   });
   assert.deepEqual(valid, {});
@@ -58,8 +56,8 @@ test('validateSignUpForm validates name, email, password strength, and confirmat
   assert.ok(invalid.confirmPassword);
 
   const valid = validateSignUpForm({
-    name: 'Alex Morgan',
-    email: 'alex@kodra.io',
+    name: 'Jordan Lee',
+    email: 'jordan@kodra.io',
     password: 'password123',
     confirmPassword: 'password123',
   });
@@ -69,30 +67,17 @@ test('validateSignUpForm validates name, email, password strength, and confirmat
 test('validateResetForm validates email address', () => {
   assert.ok(validateResetForm({ email: '' }).email);
   assert.ok(validateResetForm({ email: 'abc' }).email);
-  assert.deepEqual(validateResetForm({ email: 'alex@kodra.io' }), {});
-});
-
-test('findAccountByEmail matches case-insensitively', () => {
-  const accounts: StoredAuthAccount[] = [
-    {
-      id: 'usr_1',
-      name: 'Alex Morgan',
-      email: 'alex.morgan@kodra.io',
-      provider: 'password',
-      createdAt: '2026-01-01T00:00:00.000Z',
-    },
-  ];
-  assert.equal(findAccountByEmail(accounts, '  ALEX.MORGAN@kodra.io ')?.id, 'usr_1');
-  assert.equal(findAccountByEmail(accounts, 'other@kodra.io'), undefined);
+  assert.deepEqual(validateResetForm({ email: 'jordan@kodra.io' }), {});
 });
 
 test('getUserInitials, getShortFirstName, and deriveNameFromEmail produce clean display labels', () => {
-  assert.equal(getUserInitials('Alex Morgan'), 'AM');
+  assert.equal(getUserInitials('Jordan Lee'), 'JL');
   assert.equal(getUserInitials('Hakim'), 'HA');
   assert.equal(getUserInitials('', 'sara@kodra.io'), 'SA');
-  assert.equal(getShortFirstName('Alex Morgan'), 'Alex');
+  assert.equal(getShortFirstName('Jordan Lee'), 'Jordan');
   assert.equal(getShortFirstName('', 'sara.lee@kodra.io'), 'sara.lee');
   assert.equal(deriveNameFromEmail('siti.rahman@kodra.io'), 'Siti Rahman');
+  assert.equal(deriveNameFromEmail(''), 'KODRA User');
 });
 
 test('shouldGateQueueExpansion only gates unauthenticated queue increases', () => {

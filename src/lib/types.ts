@@ -53,13 +53,10 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  photoURL?: string | null;
   provider: AuthProviderType;
+  emailVerified?: boolean;
   createdAt: string;
-}
-
-export interface StoredAuthAccount extends AuthUser {
-  salt?: string;
-  passwordHash?: string;
 }
 
 export type AuthModalMode = 'signin' | 'signup' | 'reset';

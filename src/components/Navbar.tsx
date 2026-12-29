@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { LogOut, Menu, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { LogOut, MailWarning, Menu, RefreshCw, Sparkles, X } from 'lucide-react';
 import { getUserInitials } from '../lib/authValidation';
 import { AuthUser, PlanTier } from '../lib/types';
 import { AccountMenu } from './AccountMenu';
@@ -8,9 +8,12 @@ import { KodraLogoMark } from './KodraMark';
 interface NavbarProps {
   tier: PlanTier;
   user: AuthUser | null;
+  authReady: boolean;
   onTierChange: (tier: PlanTier) => void;
   onOpenUpgrade: () => void;
   onOpenAuth: () => void;
+  onResendVerification: () => void;
+  onRefreshVerification: () => void;
   onSignOut: () => void;
 }
 
@@ -24,12 +27,22 @@ const NAV_LINKS = [
 export function Navbar({
   tier,
   user,
+  authReady,
   onTierChange,
   onOpenUpgrade,
   onOpenAuth,
+  onResendVerification,
+  onRefreshVerification,
   onSignOut,
 }: NavbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileAvatarFailed, setMobileAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setMobileAvatarFailed(false);
+  }, [user?.photoURL]);
+
+  const showMobilePhoto = Boolean(user?.photoURL && !mobileAvatarFailed);
 
   return (
     <div className="sticky top-4 z-50 px-4 sm:px-6 lg:px-8 anim-nav">
@@ -66,7 +79,7 @@ export function Navbar({
             ))}
           </nav>
 
-          {/* Right: Preview Mode Switch + Auth / Primary Action */}
+          {/* Right: Plan Mode Switch + Auth / Primary Action */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <div
               role="group"
@@ -99,12 +112,19 @@ export function Navbar({
               </button>
             </div>
 
-            {user ? (
+            {!authReady ? (
+              <div
+                aria-hidden="true"
+                className="hidden sm:block w-[88px] h-[38px] rounded-[8px] bg-[#EEEEE9] border border-[#E2E2DC] animate-pulse"
+              />
+            ) : user ? (
               <div className="hidden sm:block">
                 <AccountMenu
                   user={user}
                   tier={tier}
                   onOpenUpgrade={onOpenUpgrade}
+                  onResendVerification={onResendVerification}
+                  onRefreshVerification={onRefreshVerification}
                   onSignOut={onSignOut}
                 />
               </div>
@@ -163,15 +183,25 @@ export function Navbar({
             {user ? (
               <div className="mt-2 pt-3 border-t border-[#E2E2DC] space-y-2">
                 <div className="flex items-center gap-3 px-2 py-1">
-                  <span
-                    className={`w-9 h-9 rounded-[8px] kodra-mono text-[12px] font-medium flex items-center justify-center shrink-0 ${
-                      tier === 'pro'
-                        ? 'bg-[#9C753B] text-white'
-                        : 'bg-[#111214] text-white'
-                    }`}
-                  >
-                    {getUserInitials(user.name, user.email)}
-                  </span>
+                  {showMobilePhoto ? (
+                    <img
+                      src={user.photoURL || ''}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      onError={() => setMobileAvatarFailed(true)}
+                      className="w-9 h-9 rounded-[8px] object-cover shrink-0 border border-[#E2E2DC]"
+                    />
+                  ) : (
+                    <span
+                      className={`w-9 h-9 rounded-[8px] kodra-mono text-[12px] font-medium flex items-center justify-center shrink-0 ${
+                        tier === 'pro'
+                          ? 'bg-[#9C753B] text-white'
+                          : 'bg-[#111214] text-white'
+                      }`}
+                    >
+                      {getUserInitials(user.name, user.email)}
+                    </span>
+                  )}
                   <div className="min-w-0 flex-1">
                     <p className="text-[13.5px] font-semibold text-[#111214] truncate">
                       {user.name}
@@ -185,9 +215,45 @@ export function Navbar({
                       }`}
                     >
                       {tier === 'pro' ? 'STUDIO PRO' : 'FREE PLAN'}
+                      {user.emailVerified ? ' · VERIFIED' : ' · UNVERIFIED'}
                     </p>
                   </div>
                 </div>
+
+                {!user.emailVerified && (
+                  <div className="rounded-[9px] bg-[#F7F1E6] border border-[#DFCEAF] p-2.5 text-[12px] text-[#6D4F22]">
+                    <div className="flex items-start gap-2">
+                      <MailWarning
+                        className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#9C753B]"
+                        strokeWidth={1.75}
+                      />
+                      <span>Verify your email to enable cloud QR sync.</span>
+                    </div>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onResendVerification();
+                        }}
+                        className="flex-1 py-2 rounded-[6px] bg-white border border-[#DFCEAF] text-[12px] font-medium text-[#6D4F22]"
+                      >
+                        Resend email
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onRefreshVerification();
+                        }}
+                        className="flex-1 inline-flex items-center justify-center gap-1 py-2 rounded-[6px] bg-[#9C753B] text-white text-[12px] font-medium"
+                      >
+                        <RefreshCw className="w-3 h-3" strokeWidth={1.9} />
+                        Refresh
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {tier === 'free' && (
                   <button
@@ -245,4 +311,5 @@ export function Navbar({
     </div>
   );
 }
+
 

@@ -34,6 +34,7 @@ interface BatchQueuePanelProps {
   onReplaceQueue: (newItems: QrItem[]) => void;
   onTriggerLimitUpgrade: () => void;
   onRequireAuth: () => void;
+  onCommitItem?: (item: QrItem) => void;
 }
 
 export function BatchQueuePanel({
@@ -48,6 +49,7 @@ export function BatchQueuePanel({
   onReplaceQueue,
   onTriggerLimitUpgrade,
   onRequireAuth,
+  onCommitItem,
 }: BatchQueuePanelProps) {
   const [bulkMode, setBulkMode] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -352,6 +354,9 @@ export function BatchQueuePanel({
                           const norm = normalizeUrl(e.target.value);
                           if (norm && norm !== e.target.value) {
                             onUpdateItem(item.id, { url: norm });
+                            onCommitItem?.({ ...item, url: norm });
+                          } else if (norm) {
+                            onCommitItem?.({ ...item, url: norm });
                           }
                         }}
                         placeholder="https://yourbrand.io/destination"
@@ -379,6 +384,9 @@ export function BatchQueuePanel({
                       onFocus={() => onSelectIndex(idx)}
                       onChange={(e) =>
                         onUpdateItem(item.id, { label: e.target.value })
+                      }
+                      onBlur={(e) =>
+                        onCommitItem?.({ ...item, label: e.target.value })
                       }
                       placeholder="File label"
                       className="flex-1 min-w-0 h-9 px-2.5 rounded-[7px] bg-white border border-[#E2E2DC] text-[12.5px] text-[#111214] placeholder:text-[#6C7078] focus:border-[#0D5C46]"

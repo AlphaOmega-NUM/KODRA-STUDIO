@@ -1,22 +1,20 @@
-import { AuthUser, StoredAuthAccount } from './types';
 import {
-  DEFAULT_GOOGLE_PREVIEW_EMAIL,
-  DEFAULT_GOOGLE_PREVIEW_NAME,
-  deriveNameFromEmail,
-  findAccountByEmail,
-  isValidEmail,
-  normalizeEmail,
-} from './authValidation';
-
-/**
- * Decoupled client authentication adapter.
- * Currently backed by browser localStorage with salted SHA-256 hashes.
- * When Firebase Authentication is enabled later, replace the implementation
- * inside this module without modifying Navbar, AuthModal, or Studio gating.
- */
-
-export const AUTH_SESSION_STORAGE_KEY = 'kodra_auth_session_v1';
-export const AUTH_ACCOUNTS_STORAGE_KEY = 'kodra_auth_accounts_v1';
+  createUserWithEmailAndPassword,
+  getIdToken,
+  onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { auth, googleProvider } from './firebase';
+import { ensureUserProfile } from './qrRepository';
+import { deriveNameFromEmail, normalizeEmail } from './authValidation';
+import { AuthUser } from './types';
 
 export interface AuthOperationResult<T = AuthUser> {
   ok: boolean;
@@ -24,134 +22,87 @@ export interface AuthOperationResult<T = AuthUser> {
   error?: string;
 }
 
-function getStorage(): Storage | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
+function mapFirebaseUser(user: FirebaseUser): AuthUser {
+  const email = user.email || '';
+  const isGoogle = user.providerData.some((p) => p.providerId === 'google.com');
+  const displayName =
+    user.displayName?.trim() || (email ? deriveNameFromEmail(email) : 'KODRA User');
 
-function readAccounts(): StoredAuthAccount[] {
-  const storage = getStorage();
-  if (!storage) return [];
-  try {
-    const raw = storage.getItem(AUTH_ACCOUNTS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as StoredAuthAccount[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeAccounts(accounts: StoredAuthAccount[]): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(AUTH_ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
-  } catch {
-    // Ignore storage quota errors in restricted preview sessions
-  }
-}
-
-function toPublicUser(account: StoredAuthAccount): AuthUser {
   return {
-    id: account.id,
-    name: account.name,
-    email: account.email,
-    provider: account.provider,
-    createdAt: account.createdAt,
+    id: user.uid,
+    name: displayName,
+    email,
+    photoURL: user.photoURL || null,
+    provider: isGoogle ? 'google' : 'password',
+    emailVerified: user.emailVerified,
+    createdAt: user.metadata.creationTime || new Date().toISOString(),
   };
 }
 
-function generateId(prefix: string): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}_${crypto.randomUUID()}`;
+function mapFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing.';
+    case 'auth/cancelled-popup-request':
+      return 'Another sign-in popup is already open.';
+    case 'auth/popup-blocked':
+      return 'Popup was blocked by your browser. Please allow popups and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized in Firebase Console → Authentication → Settings.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    case 'auth/operation-not-allowed':
+    case 'auth/configuration-not-found':
+      return 'Email/Password sign-in is not enabled yet in Firebase Console. Use "Continue with Google" or enable Email/Password under Authentication → Sign-in method.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled. Contact support for help.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in instead.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 8 characters.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/requires-recent-login':
+      return 'Please sign out and sign back in to complete this action.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Please check your connection and try again.';
+    default:
+      return error instanceof Error && error.message
+        ? error.message
+        : 'Authentication failed. Please try again.';
   }
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function generateSaltHex(byteLength = 16): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(byteLength);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return Math.random().toString(16).slice(2).padEnd(byteLength * 2, '0');
-}
-
-async function hashSaltedPassword(password: string, salt: string): Promise<string> {
-  const input = `${salt}:${password}`;
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const encoded = new TextEncoder().encode(input);
-    const digest = await crypto.subtle.digest('SHA-256', encoded);
-    return Array.from(new Uint8Array(digest), (b) =>
-      b.toString(16).padStart(2, '0')
-    ).join('');
-  }
-  // Fallback non-plaintext digest strictly for environments lacking Web Crypto
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `fnv_${(hash >>> 0).toString(16)}`;
-}
-
-function settleDelay(ms = 250): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function getStoredSession(): AuthUser | null {
-  const storage = getStorage();
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(AUTH_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthUser>;
-    if (
-      typeof parsed.id === 'string' &&
-      typeof parsed.email === 'string' &&
-      typeof parsed.name === 'string' &&
-      (parsed.provider === 'password' || parsed.provider === 'google')
-    ) {
-      return {
-        id: parsed.id,
-        name: parsed.name,
-        email: parsed.email,
-        provider: parsed.provider,
-        createdAt:
-          typeof parsed.createdAt === 'string'
-            ? parsed.createdAt
-            : new Date().toISOString(),
-      };
+export function subscribeToAuthState(
+  callback: (user: AuthUser | null) => void
+): () => void {
+  return onAuthStateChanged(auth, (firebaseUser) => {
+    if (!firebaseUser) {
+      callback(null);
+      return;
     }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
-function persistSession(user: AuthUser): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(user));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
+    const mapped = mapFirebaseUser(firebaseUser);
+    callback(mapped);
 
-export function signOutLocal(): void {
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    storage.removeItem(AUTH_SESSION_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
-  }
+    // Sync profile document in Firestore when email is verified (Google accounts are pre-verified).
+    if (firebaseUser.emailVerified) {
+      void ensureUserProfile(firebaseUser).catch((err) => {
+        console.error('Failed to sync user profile:', err);
+      });
+    }
+  });
 }
 
 export async function signUpWithEmail(input: {
@@ -159,122 +110,114 @@ export async function signUpWithEmail(input: {
   email: string;
   password: string;
 }): Promise<AuthOperationResult<AuthUser>> {
-  await settleDelay(250);
-  const email = normalizeEmail(input.email);
-  const name = input.name.trim();
-  const accounts = readAccounts();
+  try {
+    const email = normalizeEmail(input.email);
+    const displayName = input.name.trim();
+    const credential = await createUserWithEmailAndPassword(
+      auth,
+      email,
+      input.password
+    );
 
-  if (findAccountByEmail(accounts, email)) {
-    return {
-      ok: false,
-      error: 'An account with this email already exists. Try signing in instead.',
-    };
+    if (displayName) {
+      await updateProfile(credential.user, { displayName });
+    }
+
+    try {
+      await sendEmailVerification(credential.user);
+    } catch {
+      // Non-blocking: verification email can be resent from the account menu.
+    }
+
+    return { ok: true, data: mapFirebaseUser(credential.user) };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
   }
-
-  const salt = generateSaltHex();
-  const passwordHash = await hashSaltedPassword(input.password, salt);
-
-  const account: StoredAuthAccount = {
-    id: generateId('usr'),
-    name,
-    email,
-    provider: 'password',
-    createdAt: new Date().toISOString(),
-    salt,
-    passwordHash,
-  };
-
-  writeAccounts([...accounts, account]);
-  const user = toPublicUser(account);
-  persistSession(user);
-  return { ok: true, data: user };
 }
 
 export async function signInWithEmail(input: {
   email: string;
   password: string;
 }): Promise<AuthOperationResult<AuthUser>> {
-  await settleDelay(250);
-  const email = normalizeEmail(input.email);
-  const accounts = readAccounts();
-  const existing = findAccountByEmail(accounts, email);
-
-  if (!existing) {
-    return {
-      ok: false,
-      error: 'No preview account found for this email. Create an account first.',
-    };
+  try {
+    const email = normalizeEmail(input.email);
+    const credential = await signInWithEmailAndPassword(
+      auth,
+      email,
+      input.password
+    );
+    if (credential.user.emailVerified) {
+      await ensureUserProfile(credential.user).catch((err) => {
+        console.error('Failed to sync profile on sign-in:', err);
+      });
+    }
+    return { ok: true, data: mapFirebaseUser(credential.user) };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
   }
-
-  if (existing.provider === 'google' && !existing.passwordHash) {
-    return {
-      ok: false,
-      error:
-        'This email uses Google sign-in preview. Click "Continue with Google" below.',
-    };
-  }
-
-  if (!existing.salt || !existing.passwordHash) {
-    return {
-      ok: false,
-      error: 'Invalid email or password. Please try again.',
-    };
-  }
-
-  const candidateHash = await hashSaltedPassword(input.password, existing.salt);
-  if (candidateHash !== existing.passwordHash) {
-    return {
-      ok: false,
-      error: 'Invalid email or password. Please try again.',
-    };
-  }
-
-  const user = toPublicUser(existing);
-  persistSession(user);
-  return { ok: true, data: user };
 }
 
-export async function signInWithGooglePreview(
-  preferredEmail?: string
-): Promise<AuthOperationResult<AuthUser>> {
-  await settleDelay(250);
-  const candidate = preferredEmail ? normalizeEmail(preferredEmail) : '';
-  const email = isValidEmail(candidate) ? candidate : DEFAULT_GOOGLE_PREVIEW_EMAIL;
-  const accounts = readAccounts();
-  const existing = findAccountByEmail(accounts, email);
-
-  if (existing) {
-    const user = toPublicUser(existing);
-    persistSession(user);
-    return { ok: true, data: user };
+export async function signInWithGoogle(): Promise<AuthOperationResult<AuthUser>> {
+  try {
+    const credential = await signInWithPopup(auth, googleProvider);
+    await ensureUserProfile(credential.user).catch((err) => {
+      console.error('Failed to sync Google profile:', err);
+    });
+    return { ok: true, data: mapFirebaseUser(credential.user) };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
   }
-
-  const name =
-    email === DEFAULT_GOOGLE_PREVIEW_EMAIL
-      ? DEFAULT_GOOGLE_PREVIEW_NAME
-      : deriveNameFromEmail(email);
-
-  const account: StoredAuthAccount = {
-    id: generateId('ggl'),
-    name,
-    email,
-    provider: 'google',
-    createdAt: new Date().toISOString(),
-  };
-
-  writeAccounts([...accounts, account]);
-  const user = toPublicUser(account);
-  persistSession(user);
-  return { ok: true, data: user };
 }
 
-export async function requestPasswordResetPreview(
+export async function requestPasswordReset(
   emailInput: string
 ): Promise<AuthOperationResult<{ email: string }>> {
-  await settleDelay(250);
-  const email = normalizeEmail(emailInput);
-  return {
-    ok: true,
-    data: { email },
-  };
+  try {
+    const email = normalizeEmail(emailInput);
+    await sendPasswordResetEmail(auth, email);
+    return { ok: true, data: { email } };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
+  }
+}
+
+export async function resendVerificationEmail(): Promise<
+  AuthOperationResult<{ email: string }>
+> {
+  const current = auth.currentUser;
+  if (!current || !current.email) {
+    return { ok: false, error: 'You must be signed in to resend verification.' };
+  }
+  if (current.emailVerified) {
+    return { ok: true, data: { email: current.email } };
+  }
+  try {
+    await sendEmailVerification(current);
+    return { ok: true, data: { email: current.email } };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
+  }
+}
+
+export async function refreshAuthUser(): Promise<AuthOperationResult<AuthUser>> {
+  const current = auth.currentUser;
+  if (!current) {
+    return { ok: false, error: 'No active user session found.' };
+  }
+  try {
+    await reload(current);
+    await getIdToken(current, true);
+    if (current.emailVerified) {
+      await ensureUserProfile(current).catch((err) => {
+        console.error('Failed to sync verified profile:', err);
+      });
+    }
+    return { ok: true, data: mapFirebaseUser(current) };
+  } catch (error) {
+    return { ok: false, error: mapFirebaseAuthError(error) };
+  }
+}
+
+export async function signOutAccount(): Promise<void> {
+  await signOut(auth);
 }
