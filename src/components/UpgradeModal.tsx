@@ -1,5 +1,18 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Check, Sparkles, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CreditCard,
+  Loader2,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  formatBillingPeriodEnd,
+  type BillingInterval,
+  type BillingProfile,
+} from '../lib/billing';
 import { FREE_LIMIT_MESSAGE, STUDIO_PRO_PRICING } from '../lib/presets';
 import { PlanTier } from '../lib/types';
 
@@ -10,8 +23,14 @@ interface UpgradeModalProps {
   reason: UpgradeReason;
   lockedFormatLabel?: string;
   tier: PlanTier;
+  initialBilling?: BillingInterval;
+  isAuthenticated: boolean;
+  billingProfile?: BillingProfile | null;
+  checkoutLoading?: boolean;
+  checkoutError?: string | null;
   onClose: () => void;
-  onActivatePreviewPro: () => void;
+  onStartCheckout: (interval: BillingInterval) => void;
+  onManageBilling: () => void;
 }
 
 export function UpgradeModal({
@@ -19,18 +38,24 @@ export function UpgradeModal({
   reason,
   lockedFormatLabel,
   tier,
+  initialBilling = 'annual',
+  isAuthenticated,
+  billingProfile,
+  checkoutLoading = false,
+  checkoutError = null,
   onClose,
-  onActivatePreviewPro,
+  onStartCheckout,
+  onManageBilling,
 }: UpgradeModalProps) {
-  const [selectedBilling, setSelectedBilling] = useState<'annual' | 'monthly'>(
-    'annual'
+  const [selectedBilling, setSelectedBilling] = useState<BillingInterval>(
+    initialBilling
   );
-  const [activatedNotice, setActivatedNotice] = useState(false);
   const [shouldRender, setShouldRender] = useState(open);
   const [isClosing, setIsClosing] = useState(false);
 
   useEffect(() => {
     if (open) {
+      setSelectedBilling(initialBilling);
       setShouldRender(true);
       setIsClosing(false);
       return;
@@ -38,7 +63,6 @@ export function UpgradeModal({
 
     if (!shouldRender) return;
 
-    setActivatedNotice(false);
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -54,16 +78,16 @@ export function UpgradeModal({
       setIsClosing(false);
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [open, shouldRender]);
+  }, [open, initialBilling, shouldRender]);
 
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !checkoutLoading) onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open, checkoutLoading, onClose]);
 
   if (!shouldRender) return null;
 
@@ -81,13 +105,12 @@ export function UpgradeModal({
         ? 'Export true vector SVG, print-ready PDF, EPS, and 4K PNG assets without pixelation on the KODRA Studio Pro plan.'
         : 'Generate up to 36 links at once with full brand identity controls: custom palettes, center logo embedding, frame captions, and 8 professional typefaces.';
 
-  const handleActivate = () => {
-    onActivatePreviewPro();
-    setActivatedNotice(true);
-    setTimeout(() => {
-      onClose();
-    }, 650);
-  };
+  const ctaPriceLabel =
+    selectedBilling === 'annual'
+      ? STUDIO_PRO_PRICING.annualCtaLabel
+      : STUDIO_PRO_PRICING.monthlyCtaLabel;
+
+  const renewalLabel = formatBillingPeriodEnd(billingProfile?.currentPeriodEnd);
 
   return (
     <div
@@ -98,7 +121,7 @@ export function UpgradeModal({
       aria-modal="true"
       aria-labelledby="upgrade-modal-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !checkoutLoading) onClose();
       }}
     >
       <div
@@ -115,9 +138,10 @@ export function UpgradeModal({
         <div className="relative z-10">
           <button
             type="button"
+            disabled={checkoutLoading}
             onClick={onClose}
             aria-label="Close upgrade dialog"
-            className="absolute -top-2 -right-2 w-9 h-9 rounded-[8px] flex items-center justify-center text-[#A9AEB8] hover:text-white hover:bg-white/10 transition-all duration-200 cursor-pointer"
+            className="absolute -top-2 -right-2 w-9 h-9 rounded-[8px] flex items-center justify-center text-[#A9AEB8] hover:text-white hover:bg-white/10 transition-all duration-200 cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
@@ -145,47 +169,68 @@ export function UpgradeModal({
           </p>
 
           {/* Animated Sliding Billing Switch */}
-          <div
-            className="relative mt-5 p-1 rounded-[10px] bg-white/8 border border-white/10 grid grid-cols-2 items-center anim-modal-item"
-            style={{ animationDelay: '165ms' }}
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-[7px] bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-              style={{
-                transform:
+          {tier === 'free' && (
+            <div
+              className="relative mt-5 p-1 rounded-[10px] bg-white/8 border border-white/10 grid grid-cols-2 items-center anim-modal-item"
+              style={{ animationDelay: '165ms' }}
+            >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-[7px] bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                style={{
+                  transform:
+                    selectedBilling === 'monthly'
+                      ? 'translateX(100%)'
+                      : 'translateX(0%)',
+                }}
+              />
+              <button
+                type="button"
+                disabled={checkoutLoading}
+                onClick={() => setSelectedBilling('annual')}
+                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
+                  selectedBilling === 'annual'
+                    ? 'text-[#111214]'
+                    : 'text-[#C2C6CE] hover:text-white'
+                }`}
+              >
+                Annual · {STUDIO_PRO_PRICING.annualCtaLabel}
+                <span className="hidden sm:inline">
+                  {' '}
+                  (Save {STUDIO_PRO_PRICING.savingsPercent}%)
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={checkoutLoading}
+                onClick={() => setSelectedBilling('monthly')}
+                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
                   selectedBilling === 'monthly'
-                    ? 'translateX(100%)'
-                    : 'translateX(0%)',
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => setSelectedBilling('annual')}
-              className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
-                selectedBilling === 'annual'
-                  ? 'text-[#111214]'
-                  : 'text-[#C2C6CE] hover:text-white'
-              }`}
-            >
-              Annual · {STUDIO_PRO_PRICING.annualCtaLabel}
-              <span className="hidden sm:inline">
-                {' '}
-                (Save {STUDIO_PRO_PRICING.savingsPercent}%)
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedBilling('monthly')}
-              className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
-                selectedBilling === 'monthly'
-                  ? 'text-[#111214]'
-                  : 'text-[#C2C6CE] hover:text-white'
-              }`}
-            >
-              Monthly · {STUDIO_PRO_PRICING.monthlyCtaLabel}
-            </button>
-          </div>
+                    ? 'text-[#111214]'
+                    : 'text-[#C2C6CE] hover:text-white'
+                }`}
+              >
+                Monthly · {STUDIO_PRO_PRICING.monthlyCtaLabel}
+              </button>
+            </div>
+          )}
+
+          {tier === 'pro' && (
+            <div className="mt-5 rounded-[10px] bg-white/8 border border-[#9C753B]/40 p-3.5 text-[13px] text-[#E4E7EC]">
+              <p className="font-medium text-[#E5C996]">
+                Studio Pro is active on your account
+                {billingProfile?.billingInterval
+                  ? ` (${billingProfile.billingInterval})`
+                  : ''}
+                .
+              </p>
+              {renewalLabel && (
+                <p className="mt-1 text-[12px] text-[#C2C6CE]">
+                  Next billing renewal: {renewalLabel}.
+                </p>
+              )}
+            </div>
+          )}
 
           <ul className="mt-5 space-y-2.5 text-[13.5px] text-[#E4E7EC]">
             {[
@@ -209,24 +254,37 @@ export function UpgradeModal({
             ))}
           </ul>
 
+          {checkoutError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-[9px] bg-[#B83A2D]/18 border border-[#B83A2D]/45 px-3 py-2.5 text-[12.5px] text-[#F5C9C4] flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-[#F18B81]" strokeWidth={1.75} />
+              <span className="leading-snug">{checkoutError}</span>
+            </div>
+          )}
+
           <div
-            className="mt-7 flex flex-col sm:flex-row gap-2.5 anim-modal-item"
+            className="mt-6 flex flex-col sm:flex-row gap-2.5 anim-modal-item"
             style={{ animationDelay: '360ms' }}
           >
             {tier === 'free' ? (
               <button
                 type="button"
-                onClick={handleActivate}
-                className="kodra-btn kodra-btn-pro flex-1"
+                disabled={checkoutLoading}
+                onClick={() => onStartCheckout(selectedBilling)}
+                className="kodra-btn kodra-btn-pro flex-1 disabled:opacity-70"
               >
-                {activatedNotice ? (
+                {checkoutLoading ? (
                   <>
-                    <Check className="w-4 h-4" strokeWidth={2} />
-                    Studio Pro Activated
+                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                    Opening Stripe Checkout...
                   </>
                 ) : (
                   <>
-                    Try Studio Pro Preview
+                    {isAuthenticated
+                      ? `Continue to Checkout — ${ctaPriceLabel}`
+                      : `Sign In to Subscribe — ${ctaPriceLabel}`}
                     <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
                   </>
                 )}
@@ -234,16 +292,28 @@ export function UpgradeModal({
             ) : (
               <button
                 type="button"
-                onClick={onClose}
-                className="kodra-btn kodra-btn-pro flex-1"
+                disabled={checkoutLoading}
+                onClick={onManageBilling}
+                className="kodra-btn kodra-btn-pro flex-1 disabled:opacity-70"
               >
-                Continue in Studio Pro
+                {checkoutLoading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                    Opening Billing Portal...
+                  </>
+                ) : (
+                  <>
+                    <CreditCard className="w-4 h-4" strokeWidth={1.75} />
+                    Manage Billing
+                  </>
+                )}
               </button>
             )}
             <button
               type="button"
+              disabled={checkoutLoading}
               onClick={onClose}
-              className="kodra-btn bg-white/10 text-white border border-white/15 hover:bg-white/15"
+              className="kodra-btn bg-white/10 text-white border border-white/15 hover:bg-white/15 disabled:opacity-50"
             >
               Close
             </button>
@@ -253,7 +323,9 @@ export function UpgradeModal({
             className="mt-3 text-center text-[12px] text-[#9AA0AC] anim-modal-item"
             style={{ animationDelay: '390ms' }}
           >
-            Interactive preview mode lets you test all 36 slots and vector exports immediately.
+            {isAuthenticated
+              ? 'Secure Stripe Checkout (Test Mode) · Cancel or switch plans anytime.'
+              : 'Sign in with Google or email first so your subscription syncs across devices.'}
           </p>
         </div>
       </div>

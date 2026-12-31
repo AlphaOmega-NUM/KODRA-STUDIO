@@ -22,6 +22,19 @@ import {
 } from './lib/authService';
 import { getShortFirstName } from './lib/authValidation';
 import {
+  parseCheckoutReturnParam,
+  resolvePlanTierFromProfile,
+  stripCheckoutParamsFromUrl,
+  type BillingInterval,
+  type BillingProfile,
+} from './lib/billing';
+import {
+  createBillingPortalSession,
+  createCheckoutSession,
+  fetchUserBillingProfile,
+  subscribeToUserBillingProfile,
+} from './lib/billingClient';
+import {
   deleteUserQrLink,
   loadUserQrLinks,
   replaceUserQrLinksBatch,
@@ -50,10 +63,11 @@ type PendingAuthAction =
   | { type: 'add-link' }
   | { type: 'export-single' }
   | { type: 'export-batch' }
+  | { type: 'checkout'; interval: BillingInterval }
   | null;
 
 export default function App() {
-  const [tier, setTier] = useState<PlanTier>('free');
+  const [billingProfile, setBillingProfile] = useState<BillingProfile | null>(null);
   const [items, setItems] = useState<QrItem[]>(DEFAULT_QR_ITEMS);
   const [activeIndex, setActiveIndex] = useState(0);
   const [activeTab, setActiveTab] = useState<CustomizationTab>('geometry');
@@ -75,7 +89,11 @@ export default function App() {
 
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason>('nav');
+  const [upgradeBilling, setUpgradeBilling] = useState<BillingInterval>('annual');
   const [lockedFormatLabel, setLockedFormatLabel] = useState<string>();
+  const [checkoutLoading, setCheckoutLoading] = useState(false);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [portalLoading, setPortalLoading] = useState(false);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -85,7 +103,7 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 3400);
+    }, 3800);
   }, []);
 
   useEffect(() => {
@@ -96,18 +114,81 @@ export default function App() {
     };
   }, []);
 
+  // Strict server-verified plan gating: Pro is unlocked ONLY by verified active/trialing Firestore billing status.
+  const tier: PlanTier = user ? resolvePlanTierFromProfile(billingProfile) : 'free';
   const limit = getPlanLimit(tier);
   const isAuthenticated = user !== null;
   const canPersistCloud = Boolean(user && user.emailVerified);
+
+  // Enforce Free-tier constraints whenever user signs out or subscription is inactive.
+  useEffect(() => {
+    if (tier !== 'free') return;
+    const isFreeFmt = FREE_EXPORT_FORMATS.some((f) => f.id === selectedFormat);
+    if (!isFreeFmt) {
+      setSelectedFormat('png');
+    }
+    if (items.length > FREE_LIMIT) {
+      setItems((prev) => prev.slice(0, FREE_LIMIT));
+      setActiveIndex((prev) => Math.min(prev, FREE_LIMIT - 1));
+    }
+  }, [tier, selectedFormat, items.length]);
 
   // Subscribe to Firebase Authentication state changes
   useEffect(() => {
     const unsubscribe = subscribeToAuthState((nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
+      if (!nextUser) {
+        setBillingProfile(null);
+      }
     });
     return unsubscribe;
   }, []);
+
+  // Subscribe in real time to Firestore billing profile so Stripe webhook updates apply immediately.
+  useEffect(() => {
+    if (!authReady || !user) {
+      setBillingProfile(null);
+      return;
+    }
+    const unsubscribe = subscribeToUserBillingProfile(user.id, (profile) => {
+      setBillingProfile(profile);
+    });
+    return unsubscribe;
+  }, [authReady, user]);
+
+  // Handle Stripe Checkout return query params (?checkout=success | ?checkout=cancel).
+  const checkoutParamHandledRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || checkoutParamHandledRef.current) return;
+    const result = parseCheckoutReturnParam(window.location.search);
+    if (!result) return;
+    checkoutParamHandledRef.current = true;
+
+    const cleanedPath = stripCheckoutParamsFromUrl(window.location.href);
+    window.history.replaceState({}, '', cleanedPath);
+
+    if (result === 'cancel') {
+      showToast('Checkout was canceled. Your current plan was not changed.');
+      return;
+    }
+
+    if (user) {
+      void fetchUserBillingProfile(user.id).then((profile) => {
+        if (profile) {
+          setBillingProfile(profile);
+        }
+        const resolved = resolvePlanTierFromProfile(profile);
+        showToast(
+          resolved === 'pro'
+            ? 'Studio Pro is now active on your account.'
+            : 'Payment received. Confirming your Studio Pro subscription now.'
+        );
+      });
+    } else {
+      showToast('Payment completed. Sign in to view your updated subscription status.');
+    }
+  }, [authReady, user, showToast]);
 
   // Load saved QR links from Firestore once per signed-in verified user
   const loadedUidRef = useRef<string | null>(null);
@@ -125,11 +206,8 @@ export default function App() {
       .then((cloudItems) => {
         if (cancelled) return;
         if (cloudItems.length > 0) {
-          setItems(cloudItems);
+          setItems(cloudItems.slice(0, tier === 'pro' ? PRO_LIMIT : FREE_LIMIT));
           setActiveIndex(0);
-          if (cloudItems.length > FREE_LIMIT) {
-            setTier('pro');
-          }
         }
       })
       .catch((error) => {
@@ -139,7 +217,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, tier]);
 
   const openAuthModal = (
     reason: AuthModalReason,
@@ -156,6 +234,63 @@ export default function App() {
     setAuthOpen(false);
     setPendingAction(null);
   };
+
+  const openUpgradeModal = (
+    reason: UpgradeReason,
+    formatLabel?: string,
+    billingInterval: BillingInterval = 'annual'
+  ) => {
+    setUpgradeReason(reason);
+    setLockedFormatLabel(formatLabel);
+    setUpgradeBilling(billingInterval);
+    setCheckoutError(null);
+    setUpgradeOpen(true);
+  };
+
+  const handleStartCheckout = useCallback(
+    async (interval: BillingInterval) => {
+      if (!user) {
+        setUpgradeOpen(false);
+        openAuthModal('nav', 'signin', { type: 'checkout', interval });
+        return;
+      }
+
+      setCheckoutLoading(true);
+      setCheckoutError(null);
+      const res = await createCheckoutSession(interval);
+      if (!res.ok) {
+        setCheckoutLoading(false);
+        setCheckoutError(res.error);
+        return;
+      }
+
+      window.location.assign(res.url);
+    },
+    [user]
+  );
+
+  const handleManageBilling = useCallback(async () => {
+    if (!user) {
+      openAuthModal('nav', 'signin');
+      return;
+    }
+
+    setPortalLoading(true);
+    setCheckoutError(null);
+    const res = await createBillingPortalSession();
+    setPortalLoading(false);
+
+    if (!res.ok) {
+      if (upgradeOpen) {
+        setCheckoutError(res.error);
+      } else {
+        showToast(res.error);
+      }
+      return;
+    }
+
+    window.location.assign(res.url);
+  }, [user, upgradeOpen, showToast]);
 
   const handleResendVerification = () => {
     void resendVerificationEmail().then((res) => {
@@ -188,6 +323,7 @@ export default function App() {
       .then(() => {
         loadedUidRef.current = null;
         setUser(null);
+        setBillingProfile(null);
         setAutoExportRequest(null);
         showToast('You have signed out.');
       })
@@ -205,6 +341,12 @@ export default function App() {
     const shortName = getShortFirstName(nextUser.name, nextUser.email);
     const pending = pendingAction;
     setPendingAction(null);
+
+    if (pending?.type === 'checkout') {
+      showToast(`Signed in as ${shortName}. Ready to continue to checkout.`);
+      openUpgradeModal('nav', undefined, pending.interval);
+      return;
+    }
 
     if (pending?.type === 'add-link') {
       if (items.length < limit) {
@@ -253,26 +395,6 @@ export default function App() {
     } else {
       showToast(`Welcome back, ${shortName}.`);
     }
-  };
-
-  const handleTierChange = (nextTier: PlanTier) => {
-    setTier(nextTier);
-    if (nextTier === 'free') {
-      const isFreeFmt = FREE_EXPORT_FORMATS.some((f) => f.id === selectedFormat);
-      if (!isFreeFmt) {
-        setSelectedFormat('png');
-      }
-      if (items.length > FREE_LIMIT) {
-        setItems((prev) => prev.slice(0, FREE_LIMIT));
-        setActiveIndex((prev) => Math.min(prev, FREE_LIMIT - 1));
-      }
-    }
-  };
-
-  const openUpgradeModal = (reason: UpgradeReason, formatLabel?: string) => {
-    setUpgradeReason(reason);
-    setLockedFormatLabel(formatLabel);
-    setUpgradeOpen(true);
   };
 
   const handleAddItem = () => {
@@ -326,11 +448,12 @@ export default function App() {
   };
 
   const handleReplaceQueue = (newItems: QrItem[]) => {
+    const bounded = newItems.slice(0, limit);
     const previousIds = items.map((item) => item.id);
-    setItems(newItems);
+    setItems(bounded);
     setActiveIndex(0);
     if (canPersistCloud && user) {
-      void replaceUserQrLinksBatch(user.id, newItems, previousIds).catch((err) => {
+      void replaceUserQrLinksBatch(user.id, bounded, previousIds).catch((err) => {
         console.error('Failed to sync bulk QR links:', err);
       });
     }
@@ -351,8 +474,10 @@ export default function App() {
         tier={tier}
         user={user}
         authReady={authReady}
-        onTierChange={handleTierChange}
+        billingProfile={billingProfile}
+        billingLoading={portalLoading}
         onOpenUpgrade={() => openUpgradeModal('nav')}
+        onManageBilling={() => void handleManageBilling()}
         onOpenAuth={() => openAuthModal('nav', 'signin')}
         onResendVerification={handleResendVerification}
         onRefreshVerification={handleRefreshVerification}
@@ -441,7 +566,7 @@ export default function App() {
                   activeTab={activeTab}
                   onTabChange={setActiveTab}
                   onStyleChange={handleStyleChange}
-                  onActivatePreviewPro={() => handleTierChange('pro')}
+                  onOpenUpgrade={() => openUpgradeModal('pro-feature')}
                 />
               </div>
 
@@ -474,14 +599,8 @@ export default function App() {
 
         <ShowcaseSections
           onStartDesigning={scrollToStudio}
-          onSelectFree={() => {
-            handleTierChange('free');
-            scrollToStudio();
-          }}
-          onActivatePro={() => {
-            handleTierChange('pro');
-            scrollToStudio();
-          }}
+          onSelectFree={scrollToStudio}
+          onActivatePro={(interval) => openUpgradeModal('nav', undefined, interval)}
         />
       </main>
 
@@ -490,8 +609,17 @@ export default function App() {
         reason={upgradeReason}
         lockedFormatLabel={lockedFormatLabel}
         tier={tier}
-        onClose={() => setUpgradeOpen(false)}
-        onActivatePreviewPro={() => handleTierChange('pro')}
+        initialBilling={upgradeBilling}
+        isAuthenticated={isAuthenticated}
+        billingProfile={billingProfile}
+        checkoutLoading={checkoutLoading || portalLoading}
+        checkoutError={checkoutError}
+        onClose={() => {
+          setUpgradeOpen(false);
+          setCheckoutError(null);
+        }}
+        onStartCheckout={(interval) => void handleStartCheckout(interval)}
+        onManageBilling={() => void handleManageBilling()}
       />
 
       <AuthModal

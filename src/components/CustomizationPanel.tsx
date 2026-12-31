@@ -25,7 +25,7 @@ interface CustomizationPanelProps {
   activeTab: CustomizationTab;
   onTabChange: (tab: CustomizationTab) => void;
   onStyleChange: (patch: Partial<QrStyleConfig>) => void;
-  onActivatePreviewPro: () => void;
+  onOpenUpgrade: () => void;
 }
 
 const TABS: {
@@ -46,7 +46,7 @@ export function CustomizationPanel({
   activeTab,
   onTabChange,
   onStyleChange,
-  onActivatePreviewPro,
+  onOpenUpgrade,
 }: CustomizationPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -102,17 +102,17 @@ export function CustomizationPanel({
           <Lock className="w-4 h-4" strokeWidth={1.6} />
         </div>
         <p className="mt-2.5 text-[13.5px] font-semibold text-[#111214]">
-          Unlock with Studio Pro
+          Studio Pro Feature
         </p>
         <p className="mt-1 text-[12.5px] text-[#575B63] leading-relaxed">
-          Test custom palettes, brand logos, frame captions, and 8 curated typefaces instantly.
+          Subscribe to unlock custom palettes, brand logos, frame captions, and 8 curated typefaces.
         </p>
         <button
           type="button"
-          onClick={onActivatePreviewPro}
+          onClick={onOpenUpgrade}
           className="mt-3 kodra-btn kodra-btn-pro !min-h-[38px] !px-4 !text-[12.5px] w-full"
         >
-          Try Studio Pro Preview
+          Upgrade to Studio Pro
         </button>
       </div>
     </div>

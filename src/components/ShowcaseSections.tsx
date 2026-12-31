@@ -5,6 +5,7 @@ import proMaterialObsidianImg from '../assets/images/pro_material_obsidian_17982
 import showcaseBusinessCardImg from '../assets/images/showcase_business_card_1798286318733.jpg';
 import showcasePackagingBoxImg from '../assets/images/showcase_packaging_box_1798286317735.jpg';
 import showcaseShowroomPlaqueImg from '../assets/images/showcase_showroom_plaque_1798286317907.jpg';
+import type { BillingInterval } from '../lib/billing';
 import { PRO_LABEL_FONTS, STUDIO_PRO_PRICING } from '../lib/presets';
 import { EditorialImage } from './EditorialImage';
 import { KodraLogoMark } from './KodraMark';
@@ -12,7 +13,7 @@ import { KodraLogoMark } from './KodraMark';
 interface ShowcaseSectionsProps {
   onStartDesigning: () => void;
   onSelectFree: () => void;
-  onActivatePro: () => void;
+  onActivatePro: (interval: BillingInterval) => void;
 }
 
 const APPLICATION_PLATES = [
@@ -628,10 +629,10 @@ export function ShowcaseSections({
 
               <button
                 type="button"
-                onClick={onActivatePro}
+                onClick={() => onActivatePro(annualBilling ? 'annual' : 'monthly')}
                 className="relative z-10 mt-8 kodra-btn kodra-btn-pro w-full"
               >
-                Activate KODRA Studio —{' '}
+                Upgrade to Studio Pro —{' '}
                 {annualBilling
                   ? STUDIO_PRO_PRICING.annualCtaLabel
                   : STUDIO_PRO_PRICING.monthlyCtaLabel}
@@ -647,7 +648,7 @@ export function ShowcaseSections({
             </div>
             <div className="flex items-center gap-2.5 justify-center sm:justify-end">
               <Layers className="w-4 h-4 text-[#9C753B]" strokeWidth={1.6} />
-              <span>No sign-up required to test the Studio Pro preview.</span>
+              <span>Secure Stripe checkout · Cancel or switch plans anytime.</span>
             </div>
           </div>
         </div>

@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   ChevronDown,
+  CreditCard,
+  Loader2,
   LogOut,
   MailWarning,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { getShortFirstName, getUserInitials } from '../lib/authValidation';
+import {
+  formatBillingPeriodEnd,
+  type BillingProfile,
+} from '../lib/billing';
 import { AuthUser, PlanTier } from '../lib/types';
 
 interface AccountMenuProps {
   user: AuthUser;
   tier: PlanTier;
+  billingProfile: BillingProfile | null;
+  billingLoading?: boolean;
   onOpenUpgrade: () => void;
+  onManageBilling: () => void;
   onResendVerification: () => void;
   onRefreshVerification: () => void;
   onSignOut: () => void;
@@ -22,7 +32,10 @@ interface AccountMenuProps {
 export function AccountMenu({
   user,
   tier,
+  billingProfile,
+  billingLoading = false,
   onOpenUpgrade,
+  onManageBilling,
   onResendVerification,
   onRefreshVerification,
   onSignOut,
@@ -59,6 +72,11 @@ export function AccountMenu({
   const initials = getUserInitials(user.name, user.email);
   const shortName = getShortFirstName(user.name, user.email);
   const showPhoto = Boolean(user.photoURL && !avatarFailed);
+  const hasBillingRecord = Boolean(
+    tier === 'pro' || billingProfile?.stripeCustomerId
+  );
+  const renewalLabel = formatBillingPeriodEnd(billingProfile?.currentPeriodEnd);
+  const isPastDue = billingProfile?.subscriptionStatus === 'past_due';
 
   return (
     <div ref={containerRef} className="relative">
@@ -102,7 +120,7 @@ export function AccountMenu({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-[278px] rounded-[12px] bg-[#FFFFFF] border border-[#E2E2DC] shadow-[0_14px_34px_rgba(17,18,20,0.12)] p-3 z-50 anim-tab-blur"
+          className="absolute right-0 mt-2 w-[288px] rounded-[12px] bg-[#FFFFFF] border border-[#E2E2DC] shadow-[0_14px_34px_rgba(17,18,20,0.12)] p-3 z-50 anim-tab-blur"
         >
           <div className="px-2 pt-1 pb-3 border-b border-[#E2E2DC]">
             <p className="text-[13.5px] font-semibold text-[#111214] truncate">
@@ -121,12 +139,16 @@ export function AccountMenu({
               >
                 {tier === 'pro' ? 'STUDIO PRO' : 'FREE PLAN'}
               </span>
-              <span aria-hidden="true" className="text-[#C8C8C0]">
-                ·
-              </span>
-              <span className="text-[#6C7078]">
-                {user.provider === 'google' ? 'Google' : 'Email'}
-              </span>
+              {tier === 'pro' && billingProfile?.billingInterval && (
+                <>
+                  <span aria-hidden="true" className="text-[#C8C8C0]">
+                    ·
+                  </span>
+                  <span className="text-[#6C7078] capitalize">
+                    {billingProfile.billingInterval}
+                  </span>
+                </>
+              )}
               {user.emailVerified && (
                 <>
                   <span aria-hidden="true" className="text-[#C8C8C0]">
@@ -139,7 +161,24 @@ export function AccountMenu({
                 </>
               )}
             </div>
+            {tier === 'pro' && renewalLabel && (
+              <p className="mt-1.5 text-[11.5px] text-[#6C7078]">
+                Renews {renewalLabel}
+              </p>
+            )}
           </div>
+
+          {isPastDue && (
+            <div className="mt-2.5 rounded-[9px] bg-[#FBECEB] border border-[#ECC6C2] p-2.5 text-[12px] text-[#8A2B21] flex items-start gap-2">
+              <AlertCircle
+                className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#B83A2D]"
+                strokeWidth={1.75}
+              />
+              <span className="leading-snug">
+                Payment past due. Update your card in Manage Billing to keep Studio Pro active.
+              </span>
+            </div>
+          )}
 
           {!user.emailVerified && (
             <div className="mt-2.5 rounded-[9px] bg-[#F7F1E6] border border-[#DFCEAF] p-2.5 text-[12px] text-[#6D4F22]">
@@ -196,6 +235,26 @@ export function AccountMenu({
               </button>
             )}
 
+            {hasBillingRecord && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={billingLoading}
+                onClick={() => {
+                  setOpen(false);
+                  onManageBilling();
+                }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2.5 rounded-[8px] text-[13px] font-medium text-[#111214] hover:bg-[#EEEEE9] transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {billingLoading ? (
+                  <Loader2 className="w-4 h-4 shrink-0 text-[#575B63] animate-spin" strokeWidth={1.6} />
+                ) : (
+                  <CreditCard className="w-4 h-4 shrink-0 text-[#575B63]" strokeWidth={1.6} />
+                )}
+                <span>Manage Billing</span>
+              </button>
+            )}
+
             <button
               type="button"
               role="menuitem"
@@ -214,3 +273,4 @@ export function AccountMenu({
     </div>
   );
 }
+

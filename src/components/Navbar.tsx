@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
-import { LogOut, MailWarning, Menu, RefreshCw, Sparkles, X } from 'lucide-react';
+import {
+  CreditCard,
+  LogOut,
+  MailWarning,
+  Menu,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { getUserInitials } from '../lib/authValidation';
+import type { BillingProfile } from '../lib/billing';
 import { AuthUser, PlanTier } from '../lib/types';
 import { AccountMenu } from './AccountMenu';
 import { KodraLogoMark } from './KodraMark';
@@ -9,8 +18,10 @@ interface NavbarProps {
   tier: PlanTier;
   user: AuthUser | null;
   authReady: boolean;
-  onTierChange: (tier: PlanTier) => void;
+  billingProfile: BillingProfile | null;
+  billingLoading?: boolean;
   onOpenUpgrade: () => void;
+  onManageBilling: () => void;
   onOpenAuth: () => void;
   onResendVerification: () => void;
   onRefreshVerification: () => void;
@@ -28,8 +39,10 @@ export function Navbar({
   tier,
   user,
   authReady,
-  onTierChange,
+  billingProfile,
+  billingLoading = false,
   onOpenUpgrade,
+  onManageBilling,
   onOpenAuth,
   onResendVerification,
   onRefreshVerification,
@@ -43,6 +56,9 @@ export function Navbar({
   }, [user?.photoURL]);
 
   const showMobilePhoto = Boolean(user?.photoURL && !mobileAvatarFailed);
+  const hasBillingRecord = Boolean(
+    tier === 'pro' || billingProfile?.stripeCustomerId
+  );
 
   return (
     <div className="sticky top-4 z-50 px-4 sm:px-6 lg:px-8 anim-nav">
@@ -61,6 +77,11 @@ export function Navbar({
             <span className="text-[15px] font-semibold tracking-[0.14em] uppercase">
               KODRA
             </span>
+            {tier === 'pro' && (
+              <span className="kodra-mono text-[10px] font-medium tracking-[0.06em] px-1.5 py-0.5 rounded-[5px] bg-[#F7F1E6] border border-[#DFCEAF] text-[#7E5D2B]">
+                PRO
+              </span>
+            )}
           </a>
 
           {/* Center: Minimal Navigation Links (Desktop) */}
@@ -79,39 +100,8 @@ export function Navbar({
             ))}
           </nav>
 
-          {/* Right: Plan Mode Switch + Auth / Primary Action */}
+          {/* Right: Auth / Primary Action */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <div
-              role="group"
-              aria-label="Plan preview mode"
-              className="flex items-center p-0.5 rounded-[8px] bg-[#EEEEE9] border border-[#E2E2DC]"
-            >
-              <button
-                type="button"
-                onClick={() => onTierChange('free')}
-                aria-pressed={tier === 'free'}
-                className={`px-2.5 sm:px-3 min-h-[34px] sm:min-h-[36px] rounded-[6px] text-[12px] sm:text-[12.5px] font-medium transition-all whitespace-nowrap cursor-pointer ${
-                  tier === 'free'
-                    ? 'bg-white text-[#111214] shadow-[0_1px_2px_rgba(17,18,20,0.08)]'
-                    : 'text-[#575B63] hover:text-[#111214]'
-                }`}
-              >
-                Free
-              </button>
-              <button
-                type="button"
-                onClick={() => onTierChange('pro')}
-                aria-pressed={tier === 'pro'}
-                className={`px-2.5 sm:px-3 min-h-[34px] sm:min-h-[36px] rounded-[6px] text-[12px] sm:text-[12.5px] font-medium transition-all whitespace-nowrap cursor-pointer ${
-                  tier === 'pro'
-                    ? 'bg-[#111214] text-white shadow-[0_1px_2px_rgba(17,18,20,0.18)]'
-                    : 'text-[#575B63] hover:text-[#111214]'
-                }`}
-              >
-                Studio Pro
-              </button>
-            </div>
-
             {!authReady ? (
               <div
                 aria-hidden="true"
@@ -122,7 +112,10 @@ export function Navbar({
                 <AccountMenu
                   user={user}
                   tier={tier}
+                  billingProfile={billingProfile}
+                  billingLoading={billingLoading}
                   onOpenUpgrade={onOpenUpgrade}
+                  onManageBilling={onManageBilling}
                   onResendVerification={onResendVerification}
                   onRefreshVerification={onRefreshVerification}
                   onSignOut={onSignOut}
@@ -266,6 +259,21 @@ export function Navbar({
                   >
                     <Sparkles className="w-4 h-4" strokeWidth={1.6} />
                     Upgrade to Pro
+                  </button>
+                )}
+
+                {hasBillingRecord && (
+                  <button
+                    type="button"
+                    disabled={billingLoading}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onManageBilling();
+                    }}
+                    className="kodra-btn kodra-btn-secondary w-full disabled:opacity-60"
+                  >
+                    <CreditCard className="w-4 h-4" strokeWidth={1.6} />
+                    Manage Billing
                   </button>
                 )}
 

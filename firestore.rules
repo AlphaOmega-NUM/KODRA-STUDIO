@@ -56,6 +56,11 @@ service cloud.firestore {
           'email',
           'provider',
           'plan',
+          'stripeCustomerId',
+          'stripeSubscriptionId',
+          'subscriptionStatus',
+          'billingInterval',
+          'currentPeriodEnd',
           'createdAt',
           'updatedAt'
         ])
@@ -119,6 +124,13 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().plan == 'free'
+        && !incoming().keys().hasAny([
+          'stripeCustomerId',
+          'stripeSubscriptionId',
+          'subscriptionStatus',
+          'billingInterval',
+          'currentPeriodEnd'
+        ])
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 

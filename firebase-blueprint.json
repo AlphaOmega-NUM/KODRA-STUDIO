@@ -32,8 +32,35 @@
         },
         "plan": {
           "type": "string",
-          "description": "Subscription tier locked to free on client creation.",
+          "description": "Subscription tier locked to free on client creation and updated strictly by verified Stripe webhooks.",
           "enum": ["free", "pro"]
+        },
+        "stripeCustomerId": {
+          "type": "string",
+          "description": "Stripe Customer ID assigned server-side (never writable by clients).",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stripeSubscriptionId": {
+          "type": "string",
+          "description": "Active or most recent Stripe Subscription ID assigned server-side.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "description": "Latest Stripe subscription status mirrored by verified webhook events.",
+          "enum": ["active", "trialing", "past_due", "canceled", "unpaid", "incomplete", "incomplete_expired", "paused", "none"]
+        },
+        "billingInterval": {
+          "type": "string",
+          "description": "Subscription billing cadence.",
+          "enum": ["monthly", "annual"]
+        },
+        "currentPeriodEnd": {
+          "type": "string",
+          "format": "date-time",
+          "description": "End timestamp of the current Stripe billing period."
         },
         "createdAt": {
           "type": "string",
