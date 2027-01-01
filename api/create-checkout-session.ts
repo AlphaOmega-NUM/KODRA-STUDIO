@@ -1,13 +1,19 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleCreateCheckoutSession } from '../server/stripeBilling';
+import { handleCreateCheckoutSession } from '../server/stripeBilling.js';
 
 interface VercelRequest extends IncomingMessage {
   body?: unknown;
 }
 
-interface VercelResponse extends ServerResponse {
-  status: (code: number) => VercelResponse;
-  json: (data: Record<string, unknown>) => void;
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  data: Record<string, unknown>
+): void {
+  if (res.headersSent) return;
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
 }
 
 async function readJsonBody(req: VercelRequest): Promise<unknown> {
@@ -35,23 +41,30 @@ async function readJsonBody(req: VercelRequest): Promise<unknown> {
 
 export default async function handler(
   req: VercelRequest,
-  res: VercelResponse
+  res: ServerResponse
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed.' });
+    sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
 
-  const body = await readJsonBody(req);
-  const originHeader =
-    typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  try {
+    const body = await readJsonBody(req);
+    const originHeader =
+      typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
 
-  const result = await handleCreateCheckoutSession({
-    authorizationHeader: req.headers.authorization,
-    originHeader,
-    body,
-  });
+    const result = await handleCreateCheckoutSession({
+      authorizationHeader: req.headers.authorization,
+      originHeader,
+      body,
+    });
 
-  res.status(result.status).json(result.body);
+    sendJson(res, result.status, result.body);
+  } catch (error) {
+    console.error('[API create-checkout-session] Unhandled error:', error);
+    sendJson(res, 500, {
+      error: 'Unable to start Stripe Checkout right now. Please try again shortly.',
+    });
+  }
 }

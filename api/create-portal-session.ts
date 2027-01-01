@@ -1,28 +1,41 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleCreatePortalSession } from '../server/stripeBilling';
+import { handleCreatePortalSession } from '../server/stripeBilling.js';
 
-interface VercelResponse extends ServerResponse {
-  status: (code: number) => VercelResponse;
-  json: (data: Record<string, unknown>) => void;
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  data: Record<string, unknown>
+): void {
+  if (res.headersSent) return;
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
 }
 
 export default async function handler(
   req: IncomingMessage,
-  res: VercelResponse
+  res: ServerResponse
 ): Promise<void> {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Method not allowed.' });
+    sendJson(res, 405, { error: 'Method not allowed.' });
     return;
   }
 
-  const originHeader =
-    typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  try {
+    const originHeader =
+      typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
 
-  const result = await handleCreatePortalSession({
-    authorizationHeader: req.headers.authorization,
-    originHeader,
-  });
+    const result = await handleCreatePortalSession({
+      authorizationHeader: req.headers.authorization,
+      originHeader,
+    });
 
-  res.status(result.status).json(result.body);
+    sendJson(res, result.status, result.body);
+  } catch (error) {
+    console.error('[API create-portal-session] Unhandled error:', error);
+    sendJson(res, 500, {
+      error: 'Unable to open billing management right now. Please try again shortly.',
+    });
+  }
 }

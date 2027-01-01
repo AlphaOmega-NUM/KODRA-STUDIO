@@ -12,7 +12,7 @@ import {
   type BillingInterval,
   type BillingProfile,
   type SubscriptionStatus,
-} from '../src/lib/billing';
+} from '../src/lib/billing.js';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -46,10 +46,9 @@ function readFirebaseProjectId(): string {
     }
   }
   const envProjectId =
-    process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || '';
-  if (!envProjectId) {
-    throw new Error('Firebase projectId configuration could not be loaded.');
-  }
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GCLOUD_PROJECT ||
+    'inductive-root-b3zd3';
   cachedConfig = { projectId: envProjectId };
   return envProjectId;
 }
@@ -298,6 +297,30 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
       },
     };
   }
+  const stripeError = error as { type?: string; code?: string; message?: string };
+  if (stripeError?.type === 'StripeAuthenticationError') {
+    console.error(`[Stripe Billing] ${context} auth error:`, stripeError.message);
+    return {
+      status: 500,
+      body: {
+        error:
+          'Stripe secret key was rejected. Check STRIPE_SECRET_KEY in your server environment variables and redeploy.',
+      },
+    };
+  }
+  if (
+    stripeError?.type === 'StripeInvalidRequestError' &&
+    /no such price/i.test(stripeError.message || '')
+  ) {
+    console.error(`[Stripe Billing] ${context} price error:`, stripeError.message);
+    return {
+      status: 500,
+      body: {
+        error:
+          'Configured Stripe Price ID was not found. Make sure STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID match your Stripe Test/Live mode.',
+      },
+    };
+  }
   console.error(`[Stripe Billing] ${context}:`, error);
   return {
     status: 500,
@@ -314,7 +337,8 @@ export async function handleGetSubscriptionStatus(input: {
   let caller: VerifiedCaller | null = null;
   try {
     caller = await verifyCaller(input.authorizationHeader);
-  } catch {
+  } catch (error) {
+    console.error('[Stripe Billing] subscription-status auth failed:', error);
     return {
       status: 401,
       body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
@@ -355,7 +379,8 @@ export async function handleCreateCheckoutSession(input: {
   let caller: VerifiedCaller | null = null;
   try {
     caller = await verifyCaller(input.authorizationHeader);
-  } catch {
+  } catch (error) {
+    console.error('[Stripe Billing] create-checkout-session auth failed:', error);
     return {
       status: 401,
       body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
@@ -459,7 +484,8 @@ export async function handleCreatePortalSession(input: {
   let caller: VerifiedCaller | null = null;
   try {
     caller = await verifyCaller(input.authorizationHeader);
-  } catch {
+  } catch (error) {
+    console.error('[Stripe Billing] create-portal-session auth failed:', error);
     return {
       status: 401,
       body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
