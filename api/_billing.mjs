@@ -1,69 +1,44 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import crypto from 'node:crypto';
 import Stripe from 'stripe';
-import {
-  isProSubscriptionActive,
-  mapStripeStatusToPlan,
-  normalizeBillingInterval,
-  normalizeSubscriptionStatus,
-  selectPrimarySubscription,
-  type BillingInterval,
-  type BillingProfile,
-  type SubscriptionStatus,
-} from '../src/lib/billing.js';
 
-interface FirebaseAppletConfig {
-  projectId: string;
+const DEFAULT_FIREBASE_PROJECT_ID = 'inductive-root-b3zd3';
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+const ALLOWED_APP_ORIGIN_PATTERNS = [
+  /^https:\/\/kodra-studio-gamma\.vercel\.app$/,
+  /^https:\/\/[a-z0-9-]+-[a-z0-9]+\.[a-z0-9-]+\.run\.app$/,
+  /^https:\/\/[a-z0-9-]+\.vercel\.app$/,
+  /^http:\/\/localhost(:\d+)?$/,
+  /^http:\/\/127\.0\.0\.1(:\d+)?$/,
+];
+
+const VALID_SUBSCRIPTION_STATUSES = new Set([
+  'none',
+  'active',
+  'trialing',
+  'past_due',
+  'canceled',
+  'incomplete',
+  'incomplete_expired',
+  'unpaid',
+  'paused',
+]);
+
+let cachedStripe = null;
+let cachedStripeKey = null;
+let cachedCerts = null;
+let cachedCertsExpiresAt = 0;
+
+function getFirebaseProjectId() {
+  return (
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.GCLOUD_PROJECT?.trim() ||
+    DEFAULT_FIREBASE_PROJECT_ID
+  );
 }
 
-export interface ApiResult {
-  status: number;
-  body: Record<string, unknown>;
-}
-
-let cachedConfig: FirebaseAppletConfig | null = null;
-let cachedStripe: Stripe | null = null;
-let cachedStripeKey: string | null = null;
-
-function readFirebaseProjectId(): string {
-  if (cachedConfig?.projectId) return cachedConfig.projectId;
-  const candidates = [
-    new URL('../firebase-applet-config.json', import.meta.url),
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const raw = fs.readFileSync(candidate, 'utf8');
-      const parsed = JSON.parse(raw) as FirebaseAppletConfig;
-      if (parsed && typeof parsed.projectId === 'string' && parsed.projectId) {
-        cachedConfig = { projectId: parsed.projectId };
-        return parsed.projectId;
-      }
-    } catch {
-      // Try next candidate path.
-    }
-  }
-  const envProjectId =
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.GCLOUD_PROJECT ||
-    'inductive-root-b3zd3';
-  cachedConfig = { projectId: envProjectId };
-  return envProjectId;
-}
-
-function getTokenVerifierApp(): App {
-  if (getApps().length > 0) {
-    return getApp();
-  }
-  // verifyIdToken(token) requires only projectId — zero IAM role or service account key needed.
-  return initializeApp({
-    projectId: readFirebaseProjectId(),
-  });
-}
-
-function getStripeClient(): Stripe {
+function getStripeClient() {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() || '';
   if (!secretKey) {
     throw new Error('STRIPE_NOT_CONFIGURED');
@@ -76,7 +51,7 @@ function getStripeClient(): Stripe {
   return cachedStripe;
 }
 
-function getPriceIdForInterval(interval: BillingInterval): string {
+function getPriceIdForInterval(interval) {
   const raw =
     interval === 'annual'
       ? process.env.STRIPE_PRICE_ANNUAL_ID?.trim()
@@ -87,15 +62,58 @@ function getPriceIdForInterval(interval: BillingInterval): string {
   return raw;
 }
 
-const ALLOWED_APP_ORIGIN_PATTERNS = [
-  /^https:\/\/kodra-studio-gamma\.vercel\.app$/,
-  /^https:\/\/[a-z0-9-]+-[a-z0-9]+\.[a-z0-9-]+\.run\.app$/,
-  /^https:\/\/[a-z0-9-]+\.vercel\.app$/,
-  /^http:\/\/localhost(:\d+)?$/,
-  /^http:\/\/127\.0\.0\.1(:\d+)?$/,
-];
+function normalizeBillingInterval(value) {
+  if (value === 'month' || value === 'monthly') return 'monthly';
+  if (value === 'year' || value === 'annual') return 'annual';
+  return null;
+}
 
-function resolveSafeAppUrl(requestOriginHeader?: string): string {
+function normalizeSubscriptionStatus(value) {
+  if (typeof value !== 'string') return 'none';
+  const lowered = value.trim().toLowerCase();
+  return VALID_SUBSCRIPTION_STATUSES.has(lowered) ? lowered : 'none';
+}
+
+function isProSubscriptionActive(status) {
+  return status === 'active' || status === 'trialing';
+}
+
+function mapStripeStatusToPlan(status) {
+  return isProSubscriptionActive(status) ? 'pro' : 'free';
+}
+
+function selectPrimarySubscription(subscriptions) {
+  if (!Array.isArray(subscriptions) || subscriptions.length === 0) return null;
+  const priority = (status) => {
+    switch (status) {
+      case 'active':
+        return 0;
+      case 'trialing':
+        return 1;
+      case 'past_due':
+        return 2;
+      case 'unpaid':
+        return 3;
+      case 'incomplete':
+        return 4;
+      case 'paused':
+        return 5;
+      case 'canceled':
+        return 6;
+      case 'incomplete_expired':
+        return 7;
+      default:
+        return 8;
+    }
+  };
+  return [...subscriptions].sort((a, b) => {
+    const pDiff = priority(a.status) - priority(b.status);
+    if (pDiff !== 0) return pDiff;
+    return (b.created || 0) - (a.created || 0);
+  })[0];
+}
+
+function resolveSafeAppUrl(requestOriginHeader) {
   const envUrl = process.env.APP_URL?.trim();
   if (envUrl && /^https?:\/\//.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
     return envUrl.replace(/\/+$/, '');
@@ -109,7 +127,7 @@ function resolveSafeAppUrl(requestOriginHeader?: string): string {
   return 'https://kodra-studio-gamma.vercel.app';
 }
 
-function extractBearerToken(authorizationHeader?: string | string[]): string | null {
+function extractBearerToken(authorizationHeader) {
   if (!authorizationHeader) return null;
   const raw = Array.isArray(authorizationHeader)
     ? authorizationHeader[0]
@@ -119,59 +137,161 @@ function extractBearerToken(authorizationHeader?: string | string[]): string | n
   return token.length > 20 ? token : null;
 }
 
-interface VerifiedCaller {
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-  name?: string;
+function decodeBase64UrlToBuffer(input) {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  return Buffer.from(normalized + padding, 'base64');
 }
 
-async function verifyCaller(
-  authorizationHeader?: string | string[]
-): Promise<VerifiedCaller | null> {
+function parseMaxAgeSeconds(cacheControlHeader) {
+  if (!cacheControlHeader) return 300;
+  const match = /max-age=(\d+)/i.exec(cacheControlHeader);
+  if (!match) return 300;
+  const seconds = Number(match[1]);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 3600) : 300;
+}
+
+async function fetchGooglePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && now < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const response = await fetch(GOOGLE_CERTS_URL);
+  if (!response.ok) {
+    throw new Error(`Unable to fetch Firebase public certificates (HTTP ${response.status}).`);
+  }
+  const certs = await response.json();
+  if (!certs || typeof certs !== 'object') {
+    throw new Error('Invalid Firebase public certificates payload.');
+  }
+  const maxAgeSec = parseMaxAgeSeconds(response.headers.get('cache-control'));
+  cachedCerts = certs;
+  cachedCertsExpiresAt = now + maxAgeSec * 1000;
+  return certs;
+}
+
+/**
+ * Cryptographically verifies a Firebase ID token (RS256) using Google's public
+ * X.509 certificates and Node's built-in node:crypto module — zero IAM and zero
+ * firebase-admin bundle overhead required.
+ * @param {string} token
+ * @param {{ projectId?: string, certsMap?: Record<string, string> | null, nowSec?: number }} [options]
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function verifyFirebaseIdToken(
+  token,
+  {
+    projectId = getFirebaseProjectId(),
+    certsMap = null,
+    nowSec = Math.floor(Date.now() / 1000),
+  } = {}
+) {
+  if (typeof token !== 'string' || !token) {
+    throw new Error('Missing ID token.');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed ID token.');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(decodeBase64UrlToBuffer(headerB64).toString('utf8'));
+    payload = JSON.parse(decodeBase64UrlToBuffer(payloadB64).toString('utf8'));
+  } catch {
+    throw new Error('Unable to parse ID token JSON.');
+  }
+
+  if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('Invalid ID token header.');
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+  if (
+    !payload ||
+    payload.aud !== projectId ||
+    payload.iss !== expectedIssuer ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 60 ||
+    (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 60)
+  ) {
+    throw new Error('Invalid or expired ID token claims.');
+  }
+
+  let certPem;
+  if (certsMap) {
+    certPem = certsMap[header.kid];
+  } else {
+    let certs = await fetchGooglePublicCerts(false);
+    certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await fetchGooglePublicCerts(true);
+      certPem = certs[header.kid];
+    }
+  }
+
+  if (typeof certPem !== 'string' || !certPem.includes('BEGIN')) {
+    throw new Error('Matching signing certificate not found.');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signature = decodeBase64UrlToBuffer(signatureB64);
+
+  if (!verifier.verify(certPem, signature)) {
+    throw new Error('Invalid ID token signature.');
+  }
+
+  return payload;
+}
+
+async function verifyCaller(authorizationHeader) {
   const token = extractBearerToken(authorizationHeader);
   if (!token) return null;
-  const decoded = await getAuth(getTokenVerifierApp()).verifyIdToken(token);
-  if (!decoded.uid || !decoded.email) {
-    return null;
-  }
+  const decoded = await verifyFirebaseIdToken(token);
+  const uid = decoded.user_id || decoded.sub;
+  const email = typeof decoded.email === 'string' ? decoded.email : '';
+  if (!uid || !email) return null;
   return {
-    uid: decoded.uid,
-    email: decoded.email,
+    uid,
+    email,
     emailVerified: Boolean(decoded.email_verified),
     name: typeof decoded.name === 'string' ? decoded.name : undefined,
   };
 }
 
-function getSubscriptionPeriodEndIso(subscription: Stripe.Subscription): string | null {
-  const itemEnd = subscription.items?.data?.[0]?.current_period_end;
+function getSubscriptionPeriodEndIso(subscription) {
+  const itemEnd = subscription?.items?.data?.[0]?.current_period_end;
   if (typeof itemEnd === 'number' && Number.isFinite(itemEnd)) {
     return new Date(itemEnd * 1000).toISOString();
   }
   return null;
 }
 
-function getSubscriptionInterval(subscription: Stripe.Subscription): BillingInterval | null {
-  const recurringInterval = subscription.items?.data?.[0]?.price?.recurring?.interval;
+function getSubscriptionInterval(subscription) {
+  const recurringInterval = subscription?.items?.data?.[0]?.price?.recurring?.interval;
   return (
     normalizeBillingInterval(recurringInterval) ||
-    normalizeBillingInterval(subscription.metadata?.billingInterval)
+    normalizeBillingInterval(subscription?.metadata?.billingInterval)
   );
 }
 
-function doesSubscriptionBelongToCaller(
-  subscription: Stripe.Subscription,
-  caller: VerifiedCaller
-): boolean {
-  const ownerUid = subscription.metadata?.firebaseUid;
+function doesSubscriptionBelongToCaller(subscription, caller) {
+  const ownerUid = subscription?.metadata?.firebaseUid;
   if (ownerUid) {
     return ownerUid === caller.uid;
   }
-  // Legacy fallback only for verified emails.
   return caller.emailVerified;
 }
 
-function freeBillingProfile(customerId: string | null = null): BillingProfile {
+function freeBillingProfile(customerId = null) {
   return {
     plan: 'free',
     subscriptionStatus: 'none',
@@ -182,12 +302,8 @@ function freeBillingProfile(customerId: string | null = null): BillingProfile {
   };
 }
 
-async function findCustomerIdForCaller(
-  stripe: Stripe,
-  caller: VerifiedCaller
-): Promise<string | null> {
+async function findCustomerIdForCaller(stripe, caller) {
   if (!caller.emailVerified) {
-    // Prevent unverified email accounts from matching another person's Stripe customer.
     return null;
   }
   const matches = await stripe.customers.list({
@@ -199,12 +315,7 @@ async function findCustomerIdForCaller(
   return uidMatched?.id || matches.data[0].id;
 }
 
-async function resolveBillingProfileFromStripe(
-  stripe: Stripe,
-  caller: VerifiedCaller,
-  checkoutSessionId?: string | null
-): Promise<BillingProfile> {
-  // Fast path right after Stripe Checkout redirect (?checkout=success&session_id=cs_...).
+async function resolveBillingProfileFromStripe(stripe, caller, checkoutSessionId) {
   if (checkoutSessionId && /^cs_[a-zA-Z0-9_]+$/.test(checkoutSessionId)) {
     try {
       const session = await stripe.checkout.sessions.retrieve(checkoutSessionId, {
@@ -221,7 +332,7 @@ async function resolveBillingProfileFromStripe(
             ? session.subscription
             : null;
         if (expandedSub) {
-          const status: SubscriptionStatus = normalizeSubscriptionStatus(expandedSub.status);
+          const status = normalizeSubscriptionStatus(expandedSub.status);
           return {
             plan: mapStripeStatusToPlan(status),
             subscriptionStatus: status,
@@ -277,14 +388,14 @@ async function resolveBillingProfileFromStripe(
   };
 }
 
-function mapStripeErrorResult(error: unknown, context: string): ApiResult {
+function mapStripeErrorResult(error, context) {
   const message = error instanceof Error ? error.message : '';
   if (message === 'STRIPE_NOT_CONFIGURED') {
     return {
       status: 503,
       body: {
         error:
-          'Stripe billing is not configured yet. Add STRIPE_SECRET_KEY in server environment variables.',
+          'Stripe billing is not configured yet. Add STRIPE_SECRET_KEY in Vercel Production environment variables and redeploy.',
       },
     };
   }
@@ -293,26 +404,25 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
       status: 503,
       body: {
         error:
-          'Stripe price IDs are not configured yet. Add STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID.',
+          'Stripe price IDs are not configured yet. Add STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID in Vercel Production environment variables.',
       },
     };
   }
-  const stripeError = error as { type?: string; code?: string; message?: string };
-  if (stripeError?.type === 'StripeAuthenticationError') {
-    console.error(`[Stripe Billing] ${context} auth error:`, stripeError.message);
+  if (error?.type === 'StripeAuthenticationError') {
+    console.error(`[Stripe Billing] ${context} auth error:`, error.message);
     return {
       status: 500,
       body: {
         error:
-          'Stripe secret key was rejected. Check STRIPE_SECRET_KEY in your server environment variables and redeploy.',
+          'Stripe secret key was rejected. Check STRIPE_SECRET_KEY in Vercel Production environment variables and redeploy.',
       },
     };
   }
   if (
-    stripeError?.type === 'StripeInvalidRequestError' &&
-    /no such price/i.test(stripeError.message || '')
+    error?.type === 'StripeInvalidRequestError' &&
+    /no such price/i.test(error.message || '')
   ) {
-    console.error(`[Stripe Billing] ${context} price error:`, stripeError.message);
+    console.error(`[Stripe Billing] ${context} price error:`, error.message);
     return {
       status: 500,
       body: {
@@ -330,13 +440,51 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
   };
 }
 
-export async function handleGetSubscriptionStatus(input: {
-  authorizationHeader?: string | string[];
-  checkoutSessionId?: string | null;
-}): Promise<ApiResult> {
-  let caller: VerifiedCaller | null = null;
+export function sendJson(res, status, data) {
+  if (res.headersSent) return;
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(data));
+}
+
+export async function readJsonBody(req) {
+  if (req.body !== undefined) {
+    if (typeof req.body === 'string') {
+      try {
+        return JSON.parse(req.body);
+      } catch {
+        return {};
+      }
+    }
+    return req.body;
+  }
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  if (chunks.length === 0) return {};
   try {
-    caller = await verifyCaller(input.authorizationHeader);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return {};
+  }
+}
+
+export async function readRawBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function handleGetSubscriptionStatus({
+  authorizationHeader,
+  checkoutSessionId,
+}) {
+  let caller = null;
+  try {
+    caller = await verifyCaller(authorizationHeader);
   } catch (error) {
     console.error('[Stripe Billing] subscription-status auth failed:', error);
     return {
@@ -353,15 +501,11 @@ export async function handleGetSubscriptionStatus(input: {
     const profile = await resolveBillingProfileFromStripe(
       stripe,
       caller,
-      input.checkoutSessionId
+      checkoutSessionId
     );
-    return {
-      status: 200,
-      body: { profile },
-    };
+    return { status: 200, body: { profile } };
   } catch (error) {
     if (error instanceof Error && error.message === 'STRIPE_NOT_CONFIGURED') {
-      // Graceful free fallback before Stripe secrets are configured.
       return {
         status: 200,
         body: { profile: freeBillingProfile(null), configured: false },
@@ -371,14 +515,14 @@ export async function handleGetSubscriptionStatus(input: {
   }
 }
 
-export async function handleCreateCheckoutSession(input: {
-  authorizationHeader?: string | string[];
-  originHeader?: string;
-  body: unknown;
-}): Promise<ApiResult> {
-  let caller: VerifiedCaller | null = null;
+export async function handleCreateCheckoutSession({
+  authorizationHeader,
+  originHeader,
+  body,
+}) {
+  let caller = null;
   try {
-    caller = await verifyCaller(input.authorizationHeader);
+    caller = await verifyCaller(authorizationHeader);
   } catch (error) {
     console.error('[Stripe Billing] create-checkout-session auth failed:', error);
     return {
@@ -399,9 +543,7 @@ export async function handleCreateCheckoutSession(input: {
   }
 
   const rawInterval =
-    typeof input.body === 'object' && input.body !== null
-      ? (input.body as { interval?: unknown }).interval
-      : undefined;
+    typeof body === 'object' && body !== null ? body.interval : undefined;
   const interval = normalizeBillingInterval(rawInterval);
   if (!interval) {
     return {
@@ -413,7 +555,7 @@ export async function handleCreateCheckoutSession(input: {
   try {
     const stripe = getStripeClient();
     const priceId = getPriceIdForInterval(interval);
-    const appUrl = resolveSafeAppUrl(input.originHeader);
+    const appUrl = resolveSafeAppUrl(originHeader);
 
     const existingCustomerId = await findCustomerIdForCaller(stripe, caller);
     if (existingCustomerId) {
@@ -424,7 +566,7 @@ export async function handleCreateCheckoutSession(input: {
       });
       const alreadyActive = existingSubs.data.some(
         (sub) =>
-          doesSubscriptionBelongToCaller(sub, caller!) &&
+          doesSubscriptionBelongToCaller(sub, caller) &&
           isProSubscriptionActive(sub.status)
       );
       if (alreadyActive) {
@@ -438,7 +580,7 @@ export async function handleCreateCheckoutSession(input: {
       }
     }
 
-    const sessionParams: Stripe.Checkout.SessionCreateParams = {
+    const sessionParams = {
       mode: 'subscription',
       line_items: [{ price: priceId, quantity: 1 }],
       allow_promotion_codes: true,
@@ -477,13 +619,13 @@ export async function handleCreateCheckoutSession(input: {
   }
 }
 
-export async function handleCreatePortalSession(input: {
-  authorizationHeader?: string | string[];
-  originHeader?: string;
-}): Promise<ApiResult> {
-  let caller: VerifiedCaller | null = null;
+export async function handleCreatePortalSession({
+  authorizationHeader,
+  originHeader,
+}) {
+  let caller = null;
   try {
-    caller = await verifyCaller(input.authorizationHeader);
+    caller = await verifyCaller(authorizationHeader);
   } catch (error) {
     console.error('[Stripe Billing] create-portal-session auth failed:', error);
     return {
@@ -497,7 +639,7 @@ export async function handleCreatePortalSession(input: {
 
   try {
     const stripe = getStripeClient();
-    const appUrl = resolveSafeAppUrl(input.originHeader);
+    const appUrl = resolveSafeAppUrl(originHeader);
     const customerId = await findCustomerIdForCaller(stripe, caller);
 
     if (!customerId) {
@@ -521,10 +663,7 @@ export async function handleCreatePortalSession(input: {
   }
 }
 
-export async function handleStripeWebhook(input: {
-  rawBody: Buffer;
-  signatureHeader?: string | string[];
-}): Promise<ApiResult> {
+export async function handleStripeWebhook({ rawBody, signatureHeader }) {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() || '';
   if (!webhookSecret) {
     return {
@@ -533,24 +672,22 @@ export async function handleStripeWebhook(input: {
     };
   }
 
-  const signature = Array.isArray(input.signatureHeader)
-    ? input.signatureHeader[0]
-    : input.signatureHeader;
+  const signature = Array.isArray(signatureHeader)
+    ? signatureHeader[0]
+    : signatureHeader;
   if (!signature) {
     return { status: 400, body: { error: 'Missing stripe-signature header.' } };
   }
 
-  let event: Stripe.Event;
+  let event;
   try {
     const stripe = getStripeClient();
-    event = stripe.webhooks.constructEvent(input.rawBody, signature, webhookSecret);
+    event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
   } catch (error) {
     console.error('[Stripe Webhook] Signature verification failed:', error);
     return { status: 400, body: { error: 'Invalid webhook signature.' } };
   }
 
-  // Starter-Tier-compatible mode: Stripe itself is the authoritative billing store,
-  // verified live via GET /api/subscription-status with zero Firestore Admin IAM required.
   return {
     status: 200,
     body: {

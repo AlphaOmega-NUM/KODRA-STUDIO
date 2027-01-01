@@ -7,7 +7,7 @@ import {
   handleCreatePortalSession,
   handleGetSubscriptionStatus,
   handleStripeWebhook,
-} from './server/stripeBilling.js';
+} from './api/_billing.mjs';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';

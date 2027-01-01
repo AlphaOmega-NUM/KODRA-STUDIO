@@ -1,18 +1,6 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleGetSubscriptionStatus } from '../server/stripeBilling.js';
+import { handleGetSubscriptionStatus, sendJson } from './_billing.mjs';
 
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  data: Record<string, unknown>
-): void {
-  if (res.headersSent) return;
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(data));
-}
-
-function readCheckoutSessionId(reqUrl?: string): string | null {
+function readCheckoutSessionId(reqUrl) {
   if (!reqUrl) return null;
   try {
     const parsed = new URL(reqUrl, 'https://kodra-studio-gamma.vercel.app');
@@ -22,10 +10,7 @@ function readCheckoutSessionId(reqUrl?: string): string | null {
   }
 }
 
-export default async function handler(
-  req: IncomingMessage,
-  res: ServerResponse
-): Promise<void> {
+export default async function handler(req, res) {
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET');
     sendJson(res, 405, { error: 'Method not allowed.' });

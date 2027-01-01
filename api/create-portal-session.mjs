@@ -1,21 +1,6 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleCreatePortalSession } from '../server/stripeBilling.js';
+import { handleCreatePortalSession, sendJson } from './_billing.mjs';
 
-function sendJson(
-  res: ServerResponse,
-  status: number,
-  data: Record<string, unknown>
-): void {
-  if (res.headersSent) return;
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(data));
-}
-
-export default async function handler(
-  req: IncomingMessage,
-  res: ServerResponse
-): Promise<void> {
+export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     sendJson(res, 405, { error: 'Method not allowed.' });
