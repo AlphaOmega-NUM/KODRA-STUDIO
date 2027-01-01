@@ -69,7 +69,7 @@ export async function createCheckoutSession(
         ok: false,
         error:
           data.error ||
-          'Unable to start Stripe Checkout right now. Please try again shortly.',
+          `Unable to start Stripe Checkout right now (HTTP ${response.status}). Please verify Vercel environment variables and redeploy.`,
       };
     }
 
@@ -106,7 +106,7 @@ export async function createBillingPortalSession(): Promise<
         ok: false,
         error:
           data.error ||
-          'Unable to open billing management right now. Please try again shortly.',
+          `Unable to open billing management right now (HTTP ${response.status}). Please try again shortly.`,
       };
     }
 

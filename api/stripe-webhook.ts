@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleStripeWebhook } from '../server/stripeBilling.ts';
+import { handleStripeWebhook } from '../server/stripeBilling';
 
 export const config = {
   api: {

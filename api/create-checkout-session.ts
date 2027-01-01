@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleCreateCheckoutSession } from '../server/stripeBilling.ts';
+import { handleCreateCheckoutSession } from '../server/stripeBilling';
 
 interface VercelRequest extends IncomingMessage {
   body?: unknown;

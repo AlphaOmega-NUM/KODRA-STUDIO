@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handleCreatePortalSession } from '../server/stripeBilling.ts';
+import { handleCreatePortalSession } from '../server/stripeBilling';
 
 interface VercelResponse extends ServerResponse {
   status: (code: number) => VercelResponse;

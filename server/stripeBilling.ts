@@ -12,7 +12,7 @@ import {
   type BillingInterval,
   type BillingProfile,
   type SubscriptionStatus,
-} from '../src/lib/billing.ts';
+} from '../src/lib/billing';
 
 interface FirebaseAppletConfig {
   projectId: string;
