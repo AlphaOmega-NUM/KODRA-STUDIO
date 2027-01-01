@@ -23,6 +23,7 @@ import {
 import { getShortFirstName } from './lib/authValidation';
 import {
   parseCheckoutReturnParam,
+  parseCheckoutSessionId,
   resolvePlanTierFromProfile,
   stripCheckoutParamsFromUrl,
   type BillingInterval,
@@ -31,8 +32,7 @@ import {
 import {
   createBillingPortalSession,
   createCheckoutSession,
-  fetchUserBillingProfile,
-  subscribeToUserBillingProfile,
+  fetchSubscriptionStatus,
 } from './lib/billingClient';
 import {
   deleteUserQrLink,
@@ -93,7 +93,17 @@ export default function App() {
   const [lockedFormatLabel, setLockedFormatLabel] = useState<string>();
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  const [portalUrl, setPortalUrl] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
+
+  const isRunningInIframe = () => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  };
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -145,16 +155,23 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Subscribe in real time to Firestore billing profile so Stripe webhook updates apply immediately.
+  // Fetch server-verified Stripe subscription status when a user signs in (no Firebase upgrade/IAM needed).
   useEffect(() => {
     if (!authReady || !user) {
       setBillingProfile(null);
       return;
     }
-    const unsubscribe = subscribeToUserBillingProfile(user.id, (profile) => {
+    if (parseCheckoutReturnParam(window.location.search) === 'success') {
+      return;
+    }
+    let cancelled = false;
+    void fetchSubscriptionStatus(null).then((profile) => {
+      if (cancelled) return;
       setBillingProfile(profile);
     });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+    };
   }, [authReady, user]);
 
   // Handle Stripe Checkout return query params (?checkout=success | ?checkout=cancel).
@@ -163,6 +180,7 @@ export default function App() {
     if (!authReady || checkoutParamHandledRef.current) return;
     const result = parseCheckoutReturnParam(window.location.search);
     if (!result) return;
+    const checkoutSessionId = parseCheckoutSessionId(window.location.search);
     checkoutParamHandledRef.current = true;
 
     const cleanedPath = stripCheckoutParamsFromUrl(window.location.href);
@@ -174,7 +192,7 @@ export default function App() {
     }
 
     if (user) {
-      void fetchUserBillingProfile(user.id).then((profile) => {
+      void fetchSubscriptionStatus(checkoutSessionId).then((profile) => {
         if (profile) {
           setBillingProfile(profile);
         }
@@ -182,7 +200,7 @@ export default function App() {
         showToast(
           resolved === 'pro'
             ? 'Studio Pro is now active on your account.'
-            : 'Payment received. Confirming your Studio Pro subscription now.'
+            : 'Payment received. Your subscription is being confirmed by Stripe.'
         );
       });
     } else {
@@ -244,6 +262,8 @@ export default function App() {
     setLockedFormatLabel(formatLabel);
     setUpgradeBilling(billingInterval);
     setCheckoutError(null);
+    setCheckoutUrl(null);
+    setPortalUrl(null);
     setUpgradeOpen(true);
   };
 
@@ -257,10 +277,17 @@ export default function App() {
 
       setCheckoutLoading(true);
       setCheckoutError(null);
+      setCheckoutUrl(null);
       const res = await createCheckoutSession(interval);
       if (!res.ok) {
         setCheckoutLoading(false);
         setCheckoutError(res.error);
+        return;
+      }
+
+      if (isRunningInIframe()) {
+        setCheckoutLoading(false);
+        setCheckoutUrl(res.url);
         return;
       }
 
@@ -277,6 +304,7 @@ export default function App() {
 
     setPortalLoading(true);
     setCheckoutError(null);
+    setPortalUrl(null);
     const res = await createBillingPortalSession();
     setPortalLoading(false);
 
@@ -285,6 +313,15 @@ export default function App() {
         setCheckoutError(res.error);
       } else {
         showToast(res.error);
+      }
+      return;
+    }
+
+    if (isRunningInIframe()) {
+      setPortalUrl(res.url);
+      if (!upgradeOpen) {
+        setUpgradeReason('nav');
+        setUpgradeOpen(true);
       }
       return;
     }
@@ -614,9 +651,13 @@ export default function App() {
         billingProfile={billingProfile}
         checkoutLoading={checkoutLoading || portalLoading}
         checkoutError={checkoutError}
+        checkoutUrl={checkoutUrl}
+        portalUrl={portalUrl}
         onClose={() => {
           setUpgradeOpen(false);
           setCheckoutError(null);
+          setCheckoutUrl(null);
+          setPortalUrl(null);
         }}
         onStartCheckout={(interval) => void handleStartCheckout(interval)}
         onManageBilling={() => void handleManageBilling()}

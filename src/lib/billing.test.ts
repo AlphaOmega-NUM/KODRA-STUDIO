@@ -6,7 +6,9 @@ import {
   mapStripeStatusToPlan,
   normalizeBillingInterval,
   parseCheckoutReturnParam,
+  parseCheckoutSessionId,
   resolvePlanTierFromProfile,
+  selectPrimarySubscription,
   stripCheckoutParamsFromUrl,
 } from './billing.ts';
 
@@ -66,11 +68,35 @@ test('mapStripeStatusToPlan aligns webhook plan state with subscription status',
   assert.equal(mapStripeStatusToPlan('incomplete'), 'free');
 });
 
+test('selectPrimarySubscription prioritizes active and trialing over newer canceled records', () => {
+  assert.equal(selectPrimarySubscription([]), null);
+
+  const selected = selectPrimarySubscription([
+    { id: 'sub_old_cancel', status: 'canceled', created: 900 },
+    { id: 'sub_active', status: 'active', created: 200 },
+    { id: 'sub_past_due', status: 'past_due', created: 800 },
+  ]);
+  assert.equal(selected?.id, 'sub_active');
+
+  const newestCanceled = selectPrimarySubscription([
+    { id: 'sub_c1', status: 'canceled', created: 100 },
+    { id: 'sub_c2', status: 'canceled', created: 500 },
+  ]);
+  assert.equal(newestCanceled?.id, 'sub_c2');
+});
+
 test('checkout return URL helpers parse and strip query parameters cleanly', () => {
   assert.equal(parseCheckoutReturnParam('?checkout=success&session_id=cs_test_123'), 'success');
   assert.equal(parseCheckoutReturnParam('?checkout=cancel'), 'cancel');
   assert.equal(parseCheckoutReturnParam('?checkout=hacked'), null);
   assert.equal(parseCheckoutReturnParam(''), null);
+
+  assert.equal(
+    parseCheckoutSessionId('?checkout=success&session_id=cs_test_abc123'),
+    'cs_test_abc123'
+  );
+  assert.equal(parseCheckoutSessionId('?session_id=invalid_id'), null);
+  assert.equal(parseCheckoutSessionId(''), null);
 
   assert.equal(
     stripCheckoutParamsFromUrl('https://kodra-studio-gamma.vercel.app/?checkout=success&session_id=cs_123&tab=studio#pricing'),

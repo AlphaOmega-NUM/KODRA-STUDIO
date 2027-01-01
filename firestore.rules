@@ -122,6 +122,7 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && request.auth.token.email is string
         && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().plan == 'free'
         && !incoming().keys().hasAny([
@@ -138,6 +139,7 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
+        && request.auth.token.email is string
         && incoming().email.lower() == request.auth.token.email.lower()
         && incoming().uid == existing().uid
         && incoming().provider == existing().provider

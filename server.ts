@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   handleCreateCheckoutSession,
   handleCreatePortalSession,
+  handleGetSubscriptionStatus,
   handleStripeWebhook,
 } from './server/stripeBilling.ts';
 
@@ -33,6 +34,17 @@ async function startServer() {
   );
 
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/subscription-status', async (req, res) => {
+    const rawSessionId =
+      typeof req.query.session_id === 'string' ? req.query.session_id : null;
+    const result = await handleGetSubscriptionStatus({
+      authorizationHeader: req.headers.authorization,
+      checkoutSessionId: rawSessionId,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(result.status).json(result.body);
+  });
 
   app.post('/api/create-checkout-session', async (req, res) => {
     const originHeader =

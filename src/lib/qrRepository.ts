@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -26,6 +27,8 @@ export const MAX_LABEL_LENGTH = 80;
 export const MAX_LINKS_QUERY = 36;
 export const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const HTTP_URL_PATTERN = /^https?:\/\/.+/;
+
+const inFlightProfileSyncs = new Map<string, Promise<void>>();
 
 function toSafeDocId(rawId: string): string {
   const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, MAX_UID_LENGTH);
@@ -74,38 +77,60 @@ export async function ensureUserProfile(user: FirebaseUser): Promise<void> {
     return;
   }
 
+  // Deduplicate overlapping calls from onAuthStateChanged and signInWithGoogle/signInWithEmail.
+  const existingPromise = inFlightProfileSyncs.get(uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
   const path = `users/${uid}`;
   const ref = doc(db, 'users', uid);
 
-  try {
-    const snap = await getDoc(ref);
-    const displayName = sanitizeDisplayName(user.displayName, user.email);
-    const email = sanitizeEmail(user.email);
+  const task = (async () => {
+    let opType: OperationType = OperationType.WRITE;
+    try {
+      // Ensure Firestore receives the latest verified Auth token immediately after popup sign-in.
+      await user.getIdToken();
+      const displayName = sanitizeDisplayName(user.displayName, user.email || '');
+      const email = sanitizeEmail(user.email || '');
 
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        uid,
-        displayName,
-        email,
-        provider: resolveProvider(user),
-        plan: 'free',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    }
+      await runTransaction(db, async (tx) => {
+        opType = OperationType.GET;
+        const snap = await tx.get(ref);
 
-    const existing = snap.data();
-    if (existing.displayName !== displayName || existing.email !== email) {
-      await updateDoc(ref, {
-        displayName,
-        email,
-        updatedAt: serverTimestamp(),
+        if (!snap.exists()) {
+          opType = OperationType.CREATE;
+          tx.set(ref, {
+            uid,
+            displayName,
+            email,
+            provider: resolveProvider(user),
+            plan: 'free',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+
+        const existing = snap.data();
+        if (existing.displayName !== displayName || existing.email !== email) {
+          opType = OperationType.UPDATE;
+          tx.update(ref, {
+            displayName,
+            email,
+            updatedAt: serverTimestamp(),
+          });
+        }
       });
+    } catch (error) {
+      handleFirestoreError(error, opType, path);
+    } finally {
+      inFlightProfileSyncs.delete(uid);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  })();
+
+  inFlightProfileSyncs.set(uid, task);
+  return task;
 }
 
 export async function loadUserQrLinks(uid: string): Promise<QrItem[]> {

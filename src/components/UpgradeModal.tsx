@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   CreditCard,
+  ExternalLink,
   Loader2,
   Sparkles,
   X,
@@ -28,6 +29,8 @@ interface UpgradeModalProps {
   billingProfile?: BillingProfile | null;
   checkoutLoading?: boolean;
   checkoutError?: string | null;
+  checkoutUrl?: string | null;
+  portalUrl?: string | null;
   onClose: () => void;
   onStartCheckout: (interval: BillingInterval) => void;
   onManageBilling: () => void;
@@ -43,6 +46,8 @@ export function UpgradeModal({
   billingProfile,
   checkoutLoading = false,
   checkoutError = null,
+  checkoutUrl = null,
+  portalUrl = null,
   onClose,
   onStartCheckout,
   onManageBilling,
@@ -186,9 +191,9 @@ export function UpgradeModal({
               />
               <button
                 type="button"
-                disabled={checkoutLoading}
+                disabled={checkoutLoading || Boolean(checkoutUrl)}
                 onClick={() => setSelectedBilling('annual')}
-                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
+                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate disabled:opacity-65 disabled:cursor-not-allowed ${
                   selectedBilling === 'annual'
                     ? 'text-[#111214]'
                     : 'text-[#C2C6CE] hover:text-white'
@@ -202,9 +207,9 @@ export function UpgradeModal({
               </button>
               <button
                 type="button"
-                disabled={checkoutLoading}
+                disabled={checkoutLoading || Boolean(checkoutUrl)}
                 onClick={() => setSelectedBilling('monthly')}
-                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate ${
+                className={`relative z-10 py-2 px-1.5 sm:px-3 rounded-[7px] text-[11.5px] sm:text-[13px] font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap truncate disabled:opacity-65 disabled:cursor-not-allowed ${
                   selectedBilling === 'monthly'
                     ? 'text-[#111214]'
                     : 'text-[#C2C6CE] hover:text-white'
@@ -264,31 +269,65 @@ export function UpgradeModal({
             </div>
           )}
 
+          {checkoutUrl && tier === 'free' && (
+            <div className="mt-4 rounded-[9px] bg-[#9C753B]/18 border border-[#9C753B]/45 px-3.5 py-2.5 text-[12.5px] text-[#F3DEC0]">
+              Checkout session is ready. Click below to open Stripe Checkout in a new tab.
+            </div>
+          )}
+
+          {portalUrl && tier === 'pro' && (
+            <div className="mt-4 rounded-[9px] bg-[#9C753B]/18 border border-[#9C753B]/45 px-3.5 py-2.5 text-[12.5px] text-[#F3DEC0]">
+              Billing Portal is ready. Click below to open it in a new tab.
+            </div>
+          )}
+
           <div
             className="mt-6 flex flex-col sm:flex-row gap-2.5 anim-modal-item"
             style={{ animationDelay: '360ms' }}
           >
             {tier === 'free' ? (
-              <button
-                type="button"
-                disabled={checkoutLoading}
-                onClick={() => onStartCheckout(selectedBilling)}
-                className="kodra-btn kodra-btn-pro flex-1 disabled:opacity-70"
+              checkoutUrl ? (
+                <a
+                  href={checkoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="kodra-btn kodra-btn-pro flex-1"
+                >
+                  Open Stripe Checkout
+                  <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={checkoutLoading}
+                  onClick={() => onStartCheckout(selectedBilling)}
+                  className="kodra-btn kodra-btn-pro flex-1 disabled:opacity-70"
+                >
+                  {checkoutLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
+                      Opening Stripe Checkout...
+                    </>
+                  ) : (
+                    <>
+                      {isAuthenticated
+                        ? `Continue to Checkout — ${ctaPriceLabel}`
+                        : `Sign In to Subscribe — ${ctaPriceLabel}`}
+                      <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+                    </>
+                  )}
+                </button>
+              )
+            ) : portalUrl ? (
+              <a
+                href={portalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="kodra-btn kodra-btn-pro flex-1"
               >
-                {checkoutLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={2} />
-                    Opening Stripe Checkout...
-                  </>
-                ) : (
-                  <>
-                    {isAuthenticated
-                      ? `Continue to Checkout — ${ctaPriceLabel}`
-                      : `Sign In to Subscribe — ${ctaPriceLabel}`}
-                    <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
-                  </>
-                )}
-              </button>
+                Open Billing Portal
+                <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
+              </a>
             ) : (
               <button
                 type="button"
@@ -324,7 +363,9 @@ export function UpgradeModal({
             style={{ animationDelay: '390ms' }}
           >
             {isAuthenticated
-              ? 'Secure Stripe Checkout (Test Mode) · Cancel or switch plans anytime.'
+              ? checkoutUrl || portalUrl
+                ? 'Opens Stripe securely in a new tab to avoid embedded frame restrictions.'
+                : 'Secure Stripe Checkout (Test Mode) · Cancel or switch plans anytime.'
               : 'Sign in with Google or email first so your subscription syncs across devices.'}
           </p>
         </div>

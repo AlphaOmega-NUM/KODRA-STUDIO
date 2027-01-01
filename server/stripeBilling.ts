@@ -1,20 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getApp, getApps, initializeApp, applicationDefault, type App } from 'firebase-admin/app';
+import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import Stripe from 'stripe';
 import {
+  isProSubscriptionActive,
   mapStripeStatusToPlan,
   normalizeBillingInterval,
   normalizeSubscriptionStatus,
+  selectPrimarySubscription,
   type BillingInterval,
+  type BillingProfile,
   type SubscriptionStatus,
 } from '../src/lib/billing.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
-  firestoreDatabaseId?: string;
 }
 
 export interface ApiResult {
@@ -26,8 +27,8 @@ let cachedConfig: FirebaseAppletConfig | null = null;
 let cachedStripe: Stripe | null = null;
 let cachedStripeKey: string | null = null;
 
-function readFirebaseConfig(): FirebaseAppletConfig {
-  if (cachedConfig) return cachedConfig;
+function readFirebaseProjectId(): string {
+  if (cachedConfig?.projectId) return cachedConfig.projectId;
   const candidates = [
     new URL('../firebase-applet-config.json', import.meta.url),
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
@@ -37,56 +38,30 @@ function readFirebaseConfig(): FirebaseAppletConfig {
       const raw = fs.readFileSync(candidate, 'utf8');
       const parsed = JSON.parse(raw) as FirebaseAppletConfig;
       if (parsed && typeof parsed.projectId === 'string' && parsed.projectId) {
-        cachedConfig = parsed;
-        return parsed;
+        cachedConfig = { projectId: parsed.projectId };
+        return parsed.projectId;
       }
     } catch {
       // Try next candidate path.
     }
   }
-  const envProjectId = process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || '';
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID || process.env.GCLOUD_PROJECT || '';
   if (!envProjectId) {
-    throw new Error('Firebase project configuration could not be loaded.');
+    throw new Error('Firebase projectId configuration could not be loaded.');
   }
-  cachedConfig = {
-    projectId: envProjectId,
-    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID,
-  };
-  return cachedConfig;
+  cachedConfig = { projectId: envProjectId };
+  return envProjectId;
 }
 
-function getAdminApp(): App {
+function getTokenVerifierApp(): App {
   if (getApps().length > 0) {
     return getApp();
   }
-  const config = readFirebaseConfig();
+  // verifyIdToken(token) requires only projectId — zero IAM role or service account key needed.
   return initializeApp({
-    credential: applicationDefault(),
-    projectId: config.projectId,
+    projectId: readFirebaseProjectId(),
   });
-}
-
-function getAdminTokenVerifierApp(): App {
-  if (getApps().length > 0) {
-    return getApp();
-  }
-  const config = readFirebaseConfig();
-  // verifyIdToken(token) needs only projectId and requires no IAM role.
-  return initializeApp({
-    projectId: config.projectId,
-  });
-}
-
-function getAdminDb(): Firestore {
-  const app = getAdminApp();
-  const config = readFirebaseConfig();
-  if (
-    config.firestoreDatabaseId &&
-    config.firestoreDatabaseId !== '(default)'
-  ) {
-    return getFirestore(app, config.firestoreDatabaseId);
-  }
-  return getFirestore(app);
 }
 
 function getStripeClient(): Stripe {
@@ -113,7 +88,7 @@ function getPriceIdForInterval(interval: BillingInterval): string {
   return raw;
 }
 
-const ALLOWED_LOCAL_OR_HOST_PATTERNS = [
+const ALLOWED_APP_ORIGIN_PATTERNS = [
   /^https:\/\/kodra-studio-gamma\.vercel\.app$/,
   /^https:\/\/[a-z0-9-]+-[a-z0-9]+\.[a-z0-9-]+\.run\.app$/,
   /^https:\/\/[a-z0-9-]+\.vercel\.app$/,
@@ -128,7 +103,7 @@ function resolveSafeAppUrl(requestOriginHeader?: string): string {
   }
   if (requestOriginHeader) {
     const cleaned = requestOriginHeader.trim().replace(/\/+$/, '');
-    if (ALLOWED_LOCAL_OR_HOST_PATTERNS.some((re) => re.test(cleaned))) {
+    if (ALLOWED_APP_ORIGIN_PATTERNS.some((re) => re.test(cleaned))) {
       return cleaned;
     }
   }
@@ -145,21 +120,26 @@ function extractBearerToken(authorizationHeader?: string | string[]): string | n
   return token.length > 20 ? token : null;
 }
 
-async function verifyCaller(authorizationHeader?: string | string[]): Promise<{
+interface VerifiedCaller {
   uid: string;
   email: string;
+  emailVerified: boolean;
   name?: string;
-} | null> {
+}
+
+async function verifyCaller(
+  authorizationHeader?: string | string[]
+): Promise<VerifiedCaller | null> {
   const token = extractBearerToken(authorizationHeader);
   if (!token) return null;
-  const app = getAdminTokenVerifierApp();
-  const decoded = await getAuth(app).verifyIdToken(token);
+  const decoded = await getAuth(getTokenVerifierApp()).verifyIdToken(token);
   if (!decoded.uid || !decoded.email) {
     return null;
   }
   return {
     uid: decoded.uid,
     email: decoded.email,
+    emailVerified: Boolean(decoded.email_verified),
     name: typeof decoded.name === 'string' ? decoded.name : undefined,
   };
 }
@@ -174,21 +154,128 @@ function getSubscriptionPeriodEndIso(subscription: Stripe.Subscription): string 
 
 function getSubscriptionInterval(subscription: Stripe.Subscription): BillingInterval | null {
   const recurringInterval = subscription.items?.data?.[0]?.price?.recurring?.interval;
-  return normalizeBillingInterval(recurringInterval);
+  return (
+    normalizeBillingInterval(recurringInterval) ||
+    normalizeBillingInterval(subscription.metadata?.billingInterval)
+  );
 }
 
-async function findUidByCustomerId(
-  db: Firestore,
-  customerId: string
+function doesSubscriptionBelongToCaller(
+  subscription: Stripe.Subscription,
+  caller: VerifiedCaller
+): boolean {
+  const ownerUid = subscription.metadata?.firebaseUid;
+  if (ownerUid) {
+    return ownerUid === caller.uid;
+  }
+  // Legacy fallback only for verified emails.
+  return caller.emailVerified;
+}
+
+function freeBillingProfile(customerId: string | null = null): BillingProfile {
+  return {
+    plan: 'free',
+    subscriptionStatus: 'none',
+    billingInterval: null,
+    stripeCustomerId: customerId,
+    stripeSubscriptionId: null,
+    currentPeriodEnd: null,
+  };
+}
+
+async function findCustomerIdForCaller(
+  stripe: Stripe,
+  caller: VerifiedCaller
 ): Promise<string | null> {
-  if (!customerId) return null;
-  const snap = await db
-    .collection('users')
-    .where('stripeCustomerId', '==', customerId)
-    .limit(1)
-    .get();
-  if (snap.empty) return null;
-  return snap.docs[0].id;
+  if (!caller.emailVerified) {
+    // Prevent unverified email accounts from matching another person's Stripe customer.
+    return null;
+  }
+  const matches = await stripe.customers.list({
+    email: caller.email,
+    limit: 5,
+  });
+  if (matches.data.length === 0) return null;
+  const uidMatched = matches.data.find((c) => c.metadata?.firebaseUid === caller.uid);
+  return uidMatched?.id || matches.data[0].id;
+}
+
+async function resolveBillingProfileFromStripe(
+  stripe: Stripe,
+  caller: VerifiedCaller,
+  checkoutSessionId?: string | null
+): Promise<BillingProfile> {
+  // Fast path right after Stripe Checkout redirect (?checkout=success&session_id=cs_...).
+  if (checkoutSessionId && /^cs_[a-zA-Z0-9_]+$/.test(checkoutSessionId)) {
+    try {
+      const session = await stripe.checkout.sessions.retrieve(checkoutSessionId, {
+        expand: ['subscription'],
+      });
+      const sessionUid = session.metadata?.firebaseUid || session.client_reference_id;
+      if (sessionUid === caller.uid) {
+        const customerId =
+          typeof session.customer === 'string'
+            ? session.customer
+            : session.customer?.id || null;
+        const expandedSub =
+          session.subscription && typeof session.subscription !== 'string'
+            ? session.subscription
+            : null;
+        if (expandedSub) {
+          const status: SubscriptionStatus = normalizeSubscriptionStatus(expandedSub.status);
+          return {
+            plan: mapStripeStatusToPlan(status),
+            subscriptionStatus: status,
+            billingInterval: getSubscriptionInterval(expandedSub),
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: expandedSub.id,
+            currentPeriodEnd: getSubscriptionPeriodEndIso(expandedSub),
+          };
+        }
+      }
+    } catch {
+      // Fall through to customer subscription lookup.
+    }
+  }
+
+  const customerId = await findCustomerIdForCaller(stripe, caller);
+  if (!customerId) {
+    return freeBillingProfile(null);
+  }
+
+  const subList = await stripe.subscriptions.list({
+    customer: customerId,
+    status: 'all',
+    limit: 10,
+  });
+
+  const callerSubs = subList.data.filter((sub) =>
+    doesSubscriptionBelongToCaller(sub, caller)
+  );
+  const winning = selectPrimarySubscription(
+    callerSubs.map((sub) => ({
+      id: sub.id,
+      status: sub.status,
+      created: sub.created,
+      interval: getSubscriptionInterval(sub),
+      currentPeriodEnd: getSubscriptionPeriodEndIso(sub),
+      customerId,
+    }))
+  );
+
+  if (!winning) {
+    return freeBillingProfile(customerId);
+  }
+
+  const status = normalizeSubscriptionStatus(winning.status);
+  return {
+    plan: mapStripeStatusToPlan(status),
+    subscriptionStatus: status,
+    billingInterval: winning.interval || null,
+    stripeCustomerId: customerId,
+    stripeSubscriptionId: winning.id,
+    currentPeriodEnd: winning.currentPeriodEnd || null,
+  };
 }
 
 function mapStripeErrorResult(error: unknown, context: string): ApiResult {
@@ -197,7 +284,8 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
     return {
       status: 503,
       body: {
-        error: 'Stripe billing is not configured yet. Add STRIPE_SECRET_KEY in server environment variables.',
+        error:
+          'Stripe billing is not configured yet. Add STRIPE_SECRET_KEY in server environment variables.',
       },
     };
   }
@@ -205,7 +293,8 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
     return {
       status: 503,
       body: {
-        error: 'Stripe price IDs are not configured yet. Add STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID.',
+        error:
+          'Stripe price IDs are not configured yet. Add STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID.',
       },
     };
   }
@@ -218,19 +307,70 @@ function mapStripeErrorResult(error: unknown, context: string): ApiResult {
   };
 }
 
+export async function handleGetSubscriptionStatus(input: {
+  authorizationHeader?: string | string[];
+  checkoutSessionId?: string | null;
+}): Promise<ApiResult> {
+  let caller: VerifiedCaller | null = null;
+  try {
+    caller = await verifyCaller(input.authorizationHeader);
+  } catch {
+    return {
+      status: 401,
+      body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
+    };
+  }
+  if (!caller) {
+    return { status: 401, body: { error: 'Authentication required.' } };
+  }
+
+  try {
+    const stripe = getStripeClient();
+    const profile = await resolveBillingProfileFromStripe(
+      stripe,
+      caller,
+      input.checkoutSessionId
+    );
+    return {
+      status: 200,
+      body: { profile },
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message === 'STRIPE_NOT_CONFIGURED') {
+      // Graceful free fallback before Stripe secrets are configured.
+      return {
+        status: 200,
+        body: { profile: freeBillingProfile(null), configured: false },
+      };
+    }
+    return mapStripeErrorResult(error, 'subscription-status');
+  }
+}
+
 export async function handleCreateCheckoutSession(input: {
   authorizationHeader?: string | string[];
   originHeader?: string;
   body: unknown;
 }): Promise<ApiResult> {
-  let caller: { uid: string; email: string; name?: string } | null = null;
+  let caller: VerifiedCaller | null = null;
   try {
     caller = await verifyCaller(input.authorizationHeader);
   } catch {
-    return { status: 401, body: { error: 'Invalid or expired sign-in session. Please sign in again.' } };
+    return {
+      status: 401,
+      body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
+    };
   }
   if (!caller) {
     return { status: 401, body: { error: 'Please sign in before upgrading to Studio Pro.' } };
+  }
+  if (!caller.emailVerified) {
+    return {
+      status: 403,
+      body: {
+        error: 'Please verify your email address from the Account Menu before subscribing.',
+      },
+    };
   }
 
   const rawInterval =
@@ -239,7 +379,10 @@ export async function handleCreateCheckoutSession(input: {
       : undefined;
   const interval = normalizeBillingInterval(rawInterval);
   if (!interval) {
-    return { status: 400, body: { error: 'Please choose a valid billing interval (monthly or annual).' } };
+    return {
+      status: 400,
+      body: { error: 'Please choose a valid billing interval (monthly or annual).' },
+    };
   }
 
   try {
@@ -247,17 +390,27 @@ export async function handleCreateCheckoutSession(input: {
     const priceId = getPriceIdForInterval(interval);
     const appUrl = resolveSafeAppUrl(input.originHeader);
 
-    // Try reusing existing Stripe customer ID if Admin Firestore is accessible.
-    let existingCustomerId: string | undefined;
-    try {
-      const db = getAdminDb();
-      const userSnap = await db.collection('users').doc(caller.uid).get();
-      const storedId = userSnap.data()?.stripeCustomerId;
-      if (typeof storedId === 'string' && storedId.startsWith('cus_')) {
-        existingCustomerId = storedId;
+    const existingCustomerId = await findCustomerIdForCaller(stripe, caller);
+    if (existingCustomerId) {
+      const existingSubs = await stripe.subscriptions.list({
+        customer: existingCustomerId,
+        status: 'all',
+        limit: 10,
+      });
+      const alreadyActive = existingSubs.data.some(
+        (sub) =>
+          doesSubscriptionBelongToCaller(sub, caller!) &&
+          isProSubscriptionActive(sub.status)
+      );
+      if (alreadyActive) {
+        return {
+          status: 409,
+          body: {
+            error:
+              'Studio Pro is already active on your account. Use Manage Billing to switch plans or cancel.',
+          },
+        };
       }
-    } catch {
-      // Non-fatal here: if Admin IAM is not granted yet, fall back to customer_email lookup.
     }
 
     const sessionParams: Stripe.Checkout.SessionCreateParams = {
@@ -303,11 +456,14 @@ export async function handleCreatePortalSession(input: {
   authorizationHeader?: string | string[];
   originHeader?: string;
 }): Promise<ApiResult> {
-  let caller: { uid: string; email: string } | null = null;
+  let caller: VerifiedCaller | null = null;
   try {
     caller = await verifyCaller(input.authorizationHeader);
   } catch {
-    return { status: 401, body: { error: 'Invalid or expired sign-in session. Please sign in again.' } };
+    return {
+      status: 401,
+      body: { error: 'Invalid or expired sign-in session. Please sign in again.' },
+    };
   }
   if (!caller) {
     return { status: 401, body: { error: 'Please sign in to manage your billing.' } };
@@ -316,28 +472,7 @@ export async function handleCreatePortalSession(input: {
   try {
     const stripe = getStripeClient();
     const appUrl = resolveSafeAppUrl(input.originHeader);
-
-    let customerId: string | null = null;
-    try {
-      const db = getAdminDb();
-      const userSnap = await db.collection('users').doc(caller.uid).get();
-      const storedId = userSnap.data()?.stripeCustomerId;
-      if (typeof storedId === 'string' && storedId.startsWith('cus_')) {
-        customerId = storedId;
-      }
-    } catch {
-      // Fallback: look up Stripe customer by verified email.
-    }
-
-    if (!customerId) {
-      const matches = await stripe.customers.list({
-        email: caller.email,
-        limit: 1,
-      });
-      if (matches.data[0]?.id) {
-        customerId = matches.data[0].id;
-      }
-    }
+    const customerId = await findCustomerIdForCaller(stripe, caller);
 
     if (!customerId) {
       return {
@@ -358,38 +493,6 @@ export async function handleCreatePortalSession(input: {
   } catch (error) {
     return mapStripeErrorResult(error, 'create-portal-session');
   }
-}
-
-async function applySubscriptionSnapshot(input: {
-  uid: string;
-  customerId: string | null;
-  subscriptionId: string | null;
-  status: SubscriptionStatus;
-  interval: BillingInterval | null;
-  currentPeriodEnd: string | null;
-}): Promise<void> {
-  const db = getAdminDb();
-  const plan = mapStripeStatusToPlan(input.status);
-  const updatePayload: Record<string, unknown> = {
-    plan,
-    subscriptionStatus: input.status,
-    updatedAt: FieldValue.serverTimestamp(),
-  };
-
-  if (input.customerId) {
-    updatePayload.stripeCustomerId = input.customerId;
-  }
-  if (input.subscriptionId) {
-    updatePayload.stripeSubscriptionId = input.subscriptionId;
-  }
-  if (input.interval) {
-    updatePayload.billingInterval = input.interval;
-  }
-  if (input.currentPeriodEnd) {
-    updatePayload.currentPeriodEnd = input.currentPeriodEnd;
-  }
-
-  await db.collection('users').doc(input.uid).set(updatePayload, { merge: true });
 }
 
 export async function handleStripeWebhook(input: {
@@ -420,124 +523,14 @@ export async function handleStripeWebhook(input: {
     return { status: 400, body: { error: 'Invalid webhook signature.' } };
   }
 
-  try {
-    const stripe = getStripeClient();
-    const db = getAdminDb();
-
-    switch (event.type) {
-      case 'checkout.session.completed': {
-        const session = event.data.object as Stripe.Checkout.Session;
-        const customerId =
-          typeof session.customer === 'string'
-            ? session.customer
-            : session.customer?.id || null;
-        const subscriptionId =
-          typeof session.subscription === 'string'
-            ? session.subscription
-            : session.subscription?.id || null;
-        const uid =
-          session.metadata?.firebaseUid ||
-          session.client_reference_id ||
-          (customerId ? await findUidByCustomerId(db, customerId) : null);
-
-        if (!uid) {
-          console.warn('[Stripe Webhook] checkout.session.completed missing firebaseUid');
-          return { status: 200, body: { received: true, skipped: 'missing_uid' } };
-        }
-
-        let status: SubscriptionStatus = 'active';
-        let interval = normalizeBillingInterval(session.metadata?.billingInterval);
-        let periodEnd: string | null = null;
-
-        if (subscriptionId) {
-          const subscription = await stripe.subscriptions.retrieve(subscriptionId);
-          status = normalizeSubscriptionStatus(subscription.status);
-          interval = getSubscriptionInterval(subscription) || interval;
-          periodEnd = getSubscriptionPeriodEndIso(subscription);
-        }
-
-        await applySubscriptionSnapshot({
-          uid,
-          customerId,
-          subscriptionId,
-          status,
-          interval,
-          currentPeriodEnd: periodEnd,
-        });
-        break;
-      }
-
-      case 'customer.subscription.created':
-      case 'customer.subscription.updated':
-      case 'customer.subscription.deleted': {
-        const subscription = event.data.object as Stripe.Subscription;
-        const customerId =
-          typeof subscription.customer === 'string'
-            ? subscription.customer
-            : subscription.customer?.id || null;
-        const uid =
-          subscription.metadata?.firebaseUid ||
-          (customerId ? await findUidByCustomerId(db, customerId) : null);
-
-        if (!uid) {
-          console.warn(`[Stripe Webhook] ${event.type} missing firebaseUid`);
-          return { status: 200, body: { received: true, skipped: 'missing_uid' } };
-        }
-
-        const status =
-          event.type === 'customer.subscription.deleted'
-            ? 'canceled'
-            : normalizeSubscriptionStatus(subscription.status);
-
-        await applySubscriptionSnapshot({
-          uid,
-          customerId,
-          subscriptionId: subscription.id,
-          status,
-          interval:
-            getSubscriptionInterval(subscription) ||
-            normalizeBillingInterval(subscription.metadata?.billingInterval),
-          currentPeriodEnd: getSubscriptionPeriodEndIso(subscription),
-        });
-        break;
-      }
-
-      case 'invoice.payment_failed': {
-        const invoice = event.data.object as Stripe.Invoice;
-        const customerId =
-          typeof invoice.customer === 'string'
-            ? invoice.customer
-            : invoice.customer?.id || null;
-        const rawSub = invoice.parent?.subscription_details?.subscription;
-        const subscriptionId =
-          typeof rawSub === 'string' ? rawSub : rawSub?.id || null;
-        const uid = customerId ? await findUidByCustomerId(db, customerId) : null;
-
-        if (!uid) {
-          return { status: 200, body: { received: true, skipped: 'missing_uid' } };
-        }
-
-        await applySubscriptionSnapshot({
-          uid,
-          customerId,
-          subscriptionId,
-          status: 'past_due',
-          interval: null,
-          currentPeriodEnd: null,
-        });
-        break;
-      }
-
-      default:
-        break;
-    }
-
-    return { status: 200, body: { received: true } };
-  } catch (error) {
-    console.error(`[Stripe Webhook] Failed handling ${event.type}:`, error);
-    return {
-      status: 500,
-      body: { error: 'Webhook handler failed to update subscription state.' },
-    };
-  }
+  // Starter-Tier-compatible mode: Stripe itself is the authoritative billing store,
+  // verified live via GET /api/subscription-status with zero Firestore Admin IAM required.
+  return {
+    status: 200,
+    body: {
+      received: true,
+      eventType: event.type,
+      mode: 'stripe-direct',
+    },
+  };
 }
