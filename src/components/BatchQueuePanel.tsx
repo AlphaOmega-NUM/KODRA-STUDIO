@@ -91,15 +91,20 @@ export function BatchQueuePanel({
     onReplaceQueue(newItems);
     setLockedPreview(result.locked);
 
+    const skippedNote =
+      result.invalidLines > 0
+        ? ` (${result.invalidLines} invalid ${result.invalidLines === 1 ? 'line' : 'lines'} skipped)`
+        : '';
+
     if (result.locked.length > 0) {
       setBulkNotice(
         tier === 'free'
-          ? `${result.accepted.length} links processed. ${result.locked.length} remaining links locked (Free limit: 3).`
-          : `${result.accepted.length} links processed. ${result.locked.length} links exceeded the maximum capacity of 36.`
+          ? `${result.accepted.length} links processed${skippedNote}. ${result.locked.length} remaining links locked (Free limit: 3).`
+          : `${result.accepted.length} links processed${skippedNote}. ${result.locked.length} links exceeded the maximum capacity of 36.`
       );
     } else {
       setBulkNotice(
-        `${result.accepted.length} QR codes are ready to preview and export.`
+        `${result.accepted.length} QR codes are ready to preview and export${skippedNote}.`
       );
       setBulkMode(false);
     }
@@ -404,7 +409,7 @@ export function BatchQueuePanel({
                 </div>
 
                 {!valid && item.url.trim().length > 0 && (
-                  <p className="mt-1.5 ml-10 flex items-center gap-1.5 text-[11.5px] text-[#B83A2D]">
+                  <p className="mt-1.5 sm:ml-10 flex items-center gap-1.5 text-[11.5px] text-[#B83A2D]">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                     Please enter a valid URL (for example: https://kodra.io).
                   </p>

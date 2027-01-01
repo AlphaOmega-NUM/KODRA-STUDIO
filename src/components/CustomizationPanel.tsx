@@ -1,4 +1,4 @@
-import { DragEvent, useRef, useState } from 'react';
+import { DragEvent, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ImagePlus,
@@ -18,6 +18,60 @@ import {
 import { sanitizeHexColor } from '../lib/queue';
 import { CustomizationTab, PlanTier, QrStyleConfig } from '../lib/types';
 import { CornerSwatchIcon, GeometrySwatchIcon } from './KodraMark';
+
+interface HexColorInputProps {
+  id: string;
+  value: string;
+  disabled?: boolean;
+  displayValue?: string;
+  className: string;
+  onCommit: (hex: string) => void;
+}
+
+function HexColorInput({
+  id,
+  value,
+  disabled = false,
+  displayValue,
+  className,
+  onCommit,
+}: HexColorInputProps) {
+  const [draft, setDraft] = useState(displayValue ?? value);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(displayValue ?? value);
+    }
+  }, [value, displayValue, focused]);
+
+  return (
+    <input
+      id={id}
+      type="text"
+      disabled={disabled}
+      value={focused && !disabled ? draft : displayValue ?? value}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(value);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (/^#?[0-9a-fA-F]{6}$/.test(raw.trim())) {
+          onCommit(sanitizeHexColor(raw, value));
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const committed = sanitizeHexColor(draft, value);
+        setDraft(committed);
+        onCommit(committed);
+      }}
+      className={className}
+    />
+  );
+}
 
 interface CustomizationPanelProps {
   style: QrStyleConfig;
@@ -338,15 +392,10 @@ export function CustomizationPanel({
                       }
                       className="w-10 h-10 rounded-[7px] border border-[#E2E2DC] bg-white p-0.5 cursor-pointer"
                     />
-                    <input
+                    <HexColorInput
                       id="fg-color-hex"
-                      type="text"
                       value={style.fgColor}
-                      onChange={(e) =>
-                        onStyleChange({
-                          fgColor: sanitizeHexColor(e.target.value, style.fgColor),
-                        })
-                      }
+                      onCommit={(hex) => onStyleChange({ fgColor: hex })}
                       className="flex-1 h-10 px-3 rounded-[7px] bg-[#EEEEE9] border border-[#E2E2DC] kodra-mono text-[12.5px] text-[#111214]"
                     />
                   </div>
@@ -370,16 +419,12 @@ export function CustomizationPanel({
                       }
                       className="w-10 h-10 rounded-[7px] border border-[#E2E2DC] bg-white p-0.5 cursor-pointer disabled:opacity-40"
                     />
-                    <input
+                    <HexColorInput
                       id="bg-color-hex"
-                      type="text"
                       disabled={style.transparentBg}
-                      value={style.transparentBg ? 'TRANSPARENT' : style.bgColor}
-                      onChange={(e) =>
-                        onStyleChange({
-                          bgColor: sanitizeHexColor(e.target.value, style.bgColor),
-                        })
-                      }
+                      value={style.bgColor}
+                      displayValue={style.transparentBg ? 'TRANSPARENT' : undefined}
+                      onCommit={(hex) => onStyleChange({ bgColor: hex })}
                       className="flex-1 h-10 px-3 rounded-[7px] bg-[#EEEEE9] border border-[#E2E2DC] kodra-mono text-[12.5px] text-[#111214] disabled:opacity-55"
                     />
                   </div>
@@ -434,18 +479,10 @@ export function CustomizationPanel({
                     }
                     className="w-9 h-9 rounded-[6px] border border-[#E2E2DC] bg-white p-0.5 cursor-pointer"
                   />
-                  <input
+                  <HexColorInput
                     id="corner-color-hex"
-                    type="text"
                     value={style.cornerColor}
-                    onChange={(e) =>
-                      onStyleChange({
-                        cornerColor: sanitizeHexColor(
-                          e.target.value,
-                          style.cornerColor
-                        ),
-                      })
-                    }
+                    onCommit={(hex) => onStyleChange({ cornerColor: hex })}
                     className="w-28 h-9 px-2.5 rounded-[6px] bg-[#EEEEE9] border border-[#E2E2DC] kodra-mono text-[12px]"
                   />
                 </div>
@@ -713,18 +750,10 @@ export function CustomizationPanel({
                       }
                       className="w-9 h-9 rounded-[6px] border border-[#E2E2DC] bg-white p-0.5 cursor-pointer"
                     />
-                    <input
+                    <HexColorInput
                       id="label-color-hex"
-                      type="text"
                       value={style.labelColor}
-                      onChange={(e) =>
-                        onStyleChange({
-                          labelColor: sanitizeHexColor(
-                            e.target.value,
-                            style.labelColor
-                          ),
-                        })
-                      }
+                      onCommit={(hex) => onStyleChange({ labelColor: hex })}
                       className="flex-1 h-9 px-2.5 rounded-[6px] bg-[#EEEEE9] border border-[#E2E2DC] kodra-mono text-[12px]"
                     />
                   </div>

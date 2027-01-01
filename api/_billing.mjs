@@ -43,6 +43,9 @@ function getStripeClient() {
   if (!secretKey) {
     throw new Error('STRIPE_NOT_CONFIGURED');
   }
+  if (/^pk_(test|live)_/.test(secretKey)) {
+    throw new Error('STRIPE_KEY_IS_PUBLISHABLE');
+  }
   if (cachedStripe && cachedStripeKey === secretKey) {
     return cachedStripe;
   }
@@ -52,12 +55,17 @@ function getStripeClient() {
 }
 
 function getPriceIdForInterval(interval) {
+  const envName =
+    interval === 'annual' ? 'STRIPE_PRICE_ANNUAL_ID' : 'STRIPE_PRICE_MONTHLY_ID';
   const raw =
     interval === 'annual'
       ? process.env.STRIPE_PRICE_ANNUAL_ID?.trim()
       : process.env.STRIPE_PRICE_MONTHLY_ID?.trim();
   if (!raw) {
     throw new Error(`STRIPE_PRICE_MISSING_${interval.toUpperCase()}`);
+  }
+  if (raw.startsWith('prod_')) {
+    throw new Error(`STRIPE_PRICE_IS_PRODUCT:${envName}`);
   }
   return raw;
 }
@@ -115,8 +123,15 @@ function selectPrimarySubscription(subscriptions) {
 
 function resolveSafeAppUrl(requestOriginHeader) {
   const envUrl = process.env.APP_URL?.trim();
-  if (envUrl && /^https?:\/\//.test(envUrl) && !envUrl.includes('MY_APP_URL')) {
-    return envUrl.replace(/\/+$/, '');
+  if (envUrl && !envUrl.includes('MY_APP_URL')) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall through to validated request origin or default URL.
+    }
   }
   if (requestOriginHeader) {
     const cleaned = requestOriginHeader.trim().replace(/\/+$/, '');
@@ -388,6 +403,15 @@ async function resolveBillingProfileFromStripe(stripe, caller, checkoutSessionId
   };
 }
 
+function sanitizeStripeMessage(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/(sk|rk|pk|whsec)_[a-zA-Z0-9_]+/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
 function mapStripeErrorResult(error, context) {
   const message = error instanceof Error ? error.message : '';
   if (message === 'STRIPE_NOT_CONFIGURED') {
@@ -396,6 +420,15 @@ function mapStripeErrorResult(error, context) {
       body: {
         error:
           'Stripe billing is not configured yet. Add STRIPE_SECRET_KEY in Vercel Production environment variables and redeploy.',
+      },
+    };
+  }
+  if (message === 'STRIPE_KEY_IS_PUBLISHABLE') {
+    return {
+      status: 500,
+      body: {
+        error:
+          'STRIPE_SECRET_KEY is using a Publishable Key (pk_...). Replace it with your Secret Key (sk_test_... or sk_live_...) and redeploy.',
       },
     };
   }
@@ -408,34 +441,93 @@ function mapStripeErrorResult(error, context) {
       },
     };
   }
+  if (message.startsWith('STRIPE_PRICE_IS_PRODUCT:')) {
+    const envName = message.split(':')[1] || 'STRIPE_PRICE_*_ID';
+    return {
+      status: 500,
+      body: {
+        error: `${envName} contains a Product ID (prod_...) instead of a Price ID (price_...). Copy the recurring Price ID from Stripe → Products.`,
+      },
+    };
+  }
   if (error?.type === 'StripeAuthenticationError') {
-    console.error(`[Stripe Billing] ${context} auth error:`, error.message);
+    console.error(`[Stripe Billing] ${context} auth error:`, sanitizeStripeMessage(error.message));
     return {
       status: 500,
       body: {
         error:
-          'Stripe secret key was rejected. Check STRIPE_SECRET_KEY in Vercel Production environment variables and redeploy.',
+          'Stripe secret key was rejected. Check STRIPE_SECRET_KEY in Vercel Production environment variables (no extra spaces or quotes) and redeploy.',
       },
     };
   }
-  if (
-    error?.type === 'StripeInvalidRequestError' &&
-    /no such price/i.test(error.message || '')
-  ) {
-    console.error(`[Stripe Billing] ${context} price error:`, error.message);
+  if (error?.type === 'StripePermissionError') {
+    console.error(`[Stripe Billing] ${context} permission error:`, sanitizeStripeMessage(error.message));
     return {
       status: 500,
       body: {
         error:
-          'Configured Stripe Price ID was not found. Make sure STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID match your Stripe Test/Live mode.',
+          'Your Stripe API key lacks permission for this action. Use a standard Secret Key (sk_test_...) or enable Customers, Subscriptions, and Checkout permissions.',
       },
     };
   }
-  console.error(`[Stripe Billing] ${context}:`, error);
+  if (error?.type === 'StripeInvalidRequestError') {
+    const safeMsg = sanitizeStripeMessage(error.message);
+    console.error(`[Stripe Billing] ${context} invalid request:`, safeMsg);
+    if (/no such price/i.test(safeMsg)) {
+      return {
+        status: 500,
+        body: {
+          error:
+            'Configured Stripe Price ID was not found. Make sure STRIPE_PRICE_MONTHLY_ID and STRIPE_PRICE_ANNUAL_ID start with price_ and match your Test/Live mode.',
+        },
+      };
+    }
+    if (/recurring/i.test(safeMsg)) {
+      return {
+        status: 500,
+        body: {
+          error:
+            'The configured Stripe Price is not a recurring subscription price. Select a Monthly/Yearly recurring Price ID in Stripe.',
+        },
+      };
+    }
+    if (/invalid url|success_url|cancel_url|return_url/i.test(safeMsg)) {
+      return {
+        status: 500,
+        body: {
+          error:
+            'APP_URL in Vercel is invalid. Set APP_URL to https://kodra-studio-gamma.vercel.app (without extra paths or spaces) and redeploy.',
+        },
+      };
+    }
+    return {
+      status: 500,
+      body: {
+        error: safeMsg
+          ? `Stripe rejected the request: ${safeMsg}`
+          : 'Stripe rejected the billing request. Check your Stripe settings and Price IDs.',
+      },
+    };
+  }
+  if (error?.type === 'StripeConnectionError') {
+    console.error(`[Stripe Billing] ${context} connection error:`, sanitizeStripeMessage(error.message));
+    return {
+      status: 502,
+      body: {
+        error: 'Could not reach Stripe right now. Please try again in a moment.',
+      },
+    };
+  }
+  const safeCode = typeof error?.code === 'string' ? error.code : '';
+  const safeType = typeof error?.type === 'string' ? error.type : '';
+  const detail = [safeType, safeCode].filter(Boolean).join(' · ');
+  console.error(`[Stripe Billing] ${context}:`, sanitizeStripeMessage(error?.message || String(error)));
   return {
     status: 500,
     body: {
-      error: 'Unable to communicate with billing right now. Please try again shortly.',
+      error: detail
+        ? `Unable to communicate with billing right now (${detail}).`
+        : 'Unable to communicate with billing right now. Please try again shortly.',
     },
   };
 }

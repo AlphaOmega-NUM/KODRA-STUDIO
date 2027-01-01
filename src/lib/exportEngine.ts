@@ -261,7 +261,7 @@ async function renderQrToSvgString(
   <g transform="translate(0, ${qrY})">
     ${innerContent}
   </g>
-  <line x1="${padX}" y1="${lineY}" x2="${size - padX}" y2="${lineY}" stroke="rgba(17,18,20,0.08)" stroke-width="${Math.max(1, Math.round(size * 0.002))}" />
+  <line x1="${padX}" y1="${lineY}" x2="${size - padX}" y2="${lineY}" stroke="#111214" stroke-opacity="0.08" stroke-width="${Math.max(1, Math.round(size * 0.002))}" />
   <text x="${size / 2}" y="${textY}" text-anchor="middle" dominant-baseline="middle" fill="${escapeXml(effective.labelColor || effective.fgColor)}" font-family="${escapeXml(fontMeta.family)}" font-size="${fontSizePx}" font-weight="${fontMeta.weight}"${fontStyleAttr}>${escapeXml(frameText)}</text>
 </svg>`;
 }
@@ -287,9 +287,10 @@ function buildEpsFromCanvas(canvas: HTMLCanvasElement, title: string): Blob {
     }
   }
 
+  const safeTitle = title.replace(/[\r\n]+/g, ' ').slice(0, 120);
   const eps = `%!PS-Adobe-3.0 EPSF-3.0
 %%BoundingBox: 0 0 ${width} ${height}
-%%Title: ${title}
+%%Title: ${safeTitle}
 %%Creator: KODRA Studio
 %%LanguageLevel: 2
 %%Pages: 1

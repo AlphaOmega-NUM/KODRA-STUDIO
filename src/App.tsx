@@ -68,6 +68,7 @@ type PendingAuthAction =
 
 export default function App() {
   const [billingProfile, setBillingProfile] = useState<BillingProfile | null>(null);
+  const [billingReady, setBillingReady] = useState(false);
   const [items, setItems] = useState<QrItem[]>(DEFAULT_QR_ITEMS);
   const [activeIndex, setActiveIndex] = useState(0);
   const [activeTab, setActiveTab] = useState<CustomizationTab>('geometry');
@@ -124,14 +125,15 @@ export default function App() {
     };
   }, []);
 
-  // Strict server-verified plan gating: Pro is unlocked ONLY by verified active/trialing Firestore billing status.
+  // Strict server-verified plan gating: Pro is unlocked ONLY by verified active/trialing Stripe subscription status.
   const tier: PlanTier = user ? resolvePlanTierFromProfile(billingProfile) : 'free';
   const limit = getPlanLimit(tier);
   const isAuthenticated = user !== null;
   const canPersistCloud = Boolean(user && user.emailVerified);
 
-  // Enforce Free-tier constraints whenever user signs out or subscription is inactive.
+  // Enforce Free-tier constraints only after billing verification completes (prevents slicing Pro links during load).
   useEffect(() => {
+    if (!authReady || (user && !billingReady)) return;
     if (tier !== 'free') return;
     const isFreeFmt = FREE_EXPORT_FORMATS.some((f) => f.id === selectedFormat);
     if (!isFreeFmt) {
@@ -141,7 +143,7 @@ export default function App() {
       setItems((prev) => prev.slice(0, FREE_LIMIT));
       setActiveIndex((prev) => Math.min(prev, FREE_LIMIT - 1));
     }
-  }, [tier, selectedFormat, items.length]);
+  }, [authReady, user, billingReady, tier, selectedFormat, items.length]);
 
   // Subscribe to Firebase Authentication state changes
   useEffect(() => {
@@ -150,6 +152,7 @@ export default function App() {
       setAuthReady(true);
       if (!nextUser) {
         setBillingProfile(null);
+        setBillingReady(false);
       }
     });
     return unsubscribe;
@@ -159,15 +162,18 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !user) {
       setBillingProfile(null);
+      setBillingReady(!user && authReady);
       return;
     }
     if (parseCheckoutReturnParam(window.location.search) === 'success') {
       return;
     }
     let cancelled = false;
+    setBillingReady(false);
     void fetchSubscriptionStatus(null).then((profile) => {
       if (cancelled) return;
       setBillingProfile(profile);
+      setBillingReady(true);
     });
     return () => {
       cancelled = true;
@@ -196,6 +202,7 @@ export default function App() {
         if (profile) {
           setBillingProfile(profile);
         }
+        setBillingReady(true);
         const resolved = resolvePlanTierFromProfile(profile);
         showToast(
           resolved === 'pro'
@@ -204,20 +211,22 @@ export default function App() {
         );
       });
     } else {
+      setBillingReady(true);
       showToast('Payment completed. Sign in to view your updated subscription status.');
     }
   }, [authReady, user, showToast]);
 
-  // Load saved QR links from Firestore once per signed-in verified user
-  const loadedUidRef = useRef<string | null>(null);
+  // Load saved QR links from Firestore once per signed-in verified user and tier
+  const loadedKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !billingReady) return;
     if (!user || !user.emailVerified) {
-      loadedUidRef.current = null;
+      loadedKeyRef.current = null;
       return;
     }
-    if (loadedUidRef.current === user.id) return;
-    loadedUidRef.current = user.id;
+    const loadKey = `${user.id}:${tier}`;
+    if (loadedKeyRef.current === loadKey) return;
+    loadedKeyRef.current = loadKey;
 
     let cancelled = false;
     void loadUserQrLinks(user.id)
@@ -235,7 +244,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user, tier]);
+  }, [authReady, billingReady, user, tier]);
 
   const openAuthModal = (
     reason: AuthModalReason,
@@ -344,7 +353,7 @@ export default function App() {
       if (res.ok && res.data) {
         setUser(res.data);
         if (res.data.emailVerified) {
-          loadedUidRef.current = null;
+          loadedKeyRef.current = null;
           showToast('Email verified. Cloud QR sync is now active.');
         } else {
           showToast('Email is not verified yet. Please check your inbox.');
@@ -358,9 +367,10 @@ export default function App() {
   const handleSignOut = () => {
     void signOutAccount()
       .then(() => {
-        loadedUidRef.current = null;
+        loadedKeyRef.current = null;
         setUser(null);
         setBillingProfile(null);
+        setBillingReady(false);
         setAutoExportRequest(null);
         showToast('You have signed out.');
       })
@@ -471,12 +481,14 @@ export default function App() {
   const handleRemoveItem = (id: string) => {
     if (items.length <= 1) return;
     const removeIdx = items.findIndex((item) => item.id === id);
+    if (removeIdx < 0) return;
+    const nextLength = items.length - 1;
     setItems((prev) => prev.filter((item) => item.id !== id));
-    if (activeIndex >= items.length - 1) {
-      setActiveIndex(Math.max(0, items.length - 2));
-    } else if (removeIdx >= 0 && removeIdx < activeIndex) {
-      setActiveIndex((prev) => Math.max(0, prev - 1));
-    }
+    setActiveIndex((prev) => {
+      if (prev >= nextLength) return Math.max(0, nextLength - 1);
+      if (removeIdx < prev) return Math.max(0, prev - 1);
+      return prev;
+    });
     if (canPersistCloud && user) {
       void deleteUserQrLink(user.id, id).catch((err) => {
         console.error('Failed to delete QR link:', err);
@@ -648,6 +660,7 @@ export default function App() {
         tier={tier}
         initialBilling={upgradeBilling}
         isAuthenticated={isAuthenticated}
+        emailVerified={Boolean(user?.emailVerified)}
         billingProfile={billingProfile}
         checkoutLoading={checkoutLoading || portalLoading}
         checkoutError={checkoutError}

@@ -137,11 +137,11 @@ export function AuthModal({
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && submitting === 'none') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open, submitting, onClose]);
 
   if (!shouldRender) return null;
 
@@ -296,7 +296,7 @@ export function AuthModal({
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && submitting === 'none') onClose();
       }}
     >
       <div

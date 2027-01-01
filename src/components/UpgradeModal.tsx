@@ -26,6 +26,7 @@ interface UpgradeModalProps {
   tier: PlanTier;
   initialBilling?: BillingInterval;
   isAuthenticated: boolean;
+  emailVerified?: boolean;
   billingProfile?: BillingProfile | null;
   checkoutLoading?: boolean;
   checkoutError?: string | null;
@@ -43,6 +44,7 @@ export function UpgradeModal({
   tier,
   initialBilling = 'annual',
   isAuthenticated,
+  emailVerified = true,
   billingProfile,
   checkoutLoading = false,
   checkoutError = null,
@@ -269,13 +271,22 @@ export function UpgradeModal({
             </div>
           )}
 
-          {checkoutUrl && tier === 'free' && (
+          {isAuthenticated && !emailVerified && tier === 'free' && !checkoutError && (
+            <div className="mt-4 rounded-[9px] bg-[#9C753B]/15 border border-[#9C753B]/40 px-3 py-2.5 text-[12.5px] text-[#F3DEC0] flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-[#E5C996]" strokeWidth={1.75} />
+              <span className="leading-snug">
+                Verify your email address from the Account Menu before starting Stripe Checkout.
+              </span>
+            </div>
+          )}
+
+          {checkoutUrl && tier === 'free' && !portalUrl && (
             <div className="mt-4 rounded-[9px] bg-[#9C753B]/18 border border-[#9C753B]/45 px-3.5 py-2.5 text-[12.5px] text-[#F3DEC0]">
               Checkout session is ready. Click below to open Stripe Checkout in a new tab.
             </div>
           )}
 
-          {portalUrl && tier === 'pro' && (
+          {portalUrl && (
             <div className="mt-4 rounded-[9px] bg-[#9C753B]/18 border border-[#9C753B]/45 px-3.5 py-2.5 text-[12.5px] text-[#F3DEC0]">
               Billing Portal is ready. Click below to open it in a new tab.
             </div>
@@ -285,7 +296,17 @@ export function UpgradeModal({
             className="mt-6 flex flex-col sm:flex-row gap-2.5 anim-modal-item"
             style={{ animationDelay: '360ms' }}
           >
-            {tier === 'free' ? (
+            {portalUrl ? (
+              <a
+                href={portalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="kodra-btn kodra-btn-pro flex-1"
+              >
+                Open Billing Portal
+                <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
+              </a>
+            ) : tier === 'free' ? (
               checkoutUrl ? (
                 <a
                   href={checkoutUrl}
@@ -318,16 +339,6 @@ export function UpgradeModal({
                   )}
                 </button>
               )
-            ) : portalUrl ? (
-              <a
-                href={portalUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="kodra-btn kodra-btn-pro flex-1"
-              >
-                Open Billing Portal
-                <ExternalLink className="w-4 h-4" strokeWidth={1.75} />
-              </a>
             ) : (
               <button
                 type="button"

@@ -50,6 +50,15 @@ export function PreviewExportPanel({
   const [singleStatus, setSingleStatus] = useState<ExportStatus>('idle');
   const [batchStatus, setBatchStatus] = useState<ExportStatus>('idle');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const singleTimerRef = useRef<number | null>(null);
+  const batchTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (singleTimerRef.current !== null) window.clearTimeout(singleTimerRef.current);
+      if (batchTimerRef.current !== null) window.clearTimeout(batchTimerRef.current);
+    };
+  }, []);
 
   const safeIndex = Math.min(Math.max(activeIndex, 0), items.length - 1);
   const currentItem = items[safeIndex];
@@ -85,14 +94,20 @@ export function PreviewExportPanel({
           ? `This browser saved as .${result.usedFallbackFormat} (AVIF fallback).`
           : 'Download Complete'
       );
-      setTimeout(() => {
+      if (singleTimerRef.current !== null) window.clearTimeout(singleTimerRef.current);
+      singleTimerRef.current = window.setTimeout(() => {
         setSingleStatus('idle');
         setStatusMessage(null);
+        singleTimerRef.current = null;
       }, 2200);
     } catch {
       setSingleStatus('error');
       setStatusMessage('Failed to generate export file. Please try again.');
-      setTimeout(() => setSingleStatus('idle'), 2400);
+      if (singleTimerRef.current !== null) window.clearTimeout(singleTimerRef.current);
+      singleTimerRef.current = window.setTimeout(() => {
+        setSingleStatus('idle');
+        singleTimerRef.current = null;
+      }, 2400);
     }
   }, [activeFormatSpec.label, activeFormatSpec.proOnly, currentItem, safeIndex, selectedFormat, singleStatus, style, tier]);
 
@@ -110,14 +125,20 @@ export function PreviewExportPanel({
           ? `ZIP archive (${result.count} .${result.usedFallbackFormat} files) downloaded.`
           : `ZIP archive (${result.count} files) downloaded.`
       );
-      setTimeout(() => {
+      if (batchTimerRef.current !== null) window.clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = window.setTimeout(() => {
         setBatchStatus('idle');
         setStatusMessage(null);
+        batchTimerRef.current = null;
       }, 2400);
     } catch {
       setBatchStatus('error');
       setStatusMessage('Failed to generate ZIP archive. Please try again.');
-      setTimeout(() => setBatchStatus('idle'), 2400);
+      if (batchTimerRef.current !== null) window.clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = window.setTimeout(() => {
+        setBatchStatus('idle');
+        batchTimerRef.current = null;
+      }, 2400);
     }
   }, [activeFormatSpec.label, activeFormatSpec.proOnly, batchStatus, items, selectedFormat, style, tier]);
 

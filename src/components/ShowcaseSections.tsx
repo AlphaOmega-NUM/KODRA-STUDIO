@@ -680,9 +680,6 @@ export function ShowcaseSections({
               <p className="mt-3 text-[13.5px] leading-[1.6] text-[#575B63] max-w-[240px]">
                 Enterprise QR code infrastructure for modern teams, print publishing, and digital catalogs.
               </p>
-              <p className="mt-4 kodra-mono text-[11px] text-[#0D5C46]">
-                All Systems Operational · 99.98%
-              </p>
             </div>
 
             <div>
@@ -722,12 +719,12 @@ export function ShowcaseSections({
 
             <div>
               <h3 className="text-[13px] font-semibold text-[#111214] mb-3">
-                Legal
+                Security &amp; Privacy
               </h3>
               <ul className="space-y-2.5 text-[13.5px] text-[#575B63]">
-                <li>Privacy Policy</li>
-                <li>Terms of Service</li>
-                <li>Scan Reliability Standard</li>
+                <li>Client-side QR rendering</li>
+                <li>Stripe-hosted checkout</li>
+                <li>ISO/IEC 18004 standard</li>
               </ul>
             </div>
           </div>
