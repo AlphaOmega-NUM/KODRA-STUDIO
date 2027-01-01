@@ -44,6 +44,38 @@ export async function fetchSubscriptionStatus(
   }
 }
 
+function extractFallbackErrorMessage(
+  response: Response,
+  rawText: string,
+  actionLabel: string
+): string {
+  const vercelError = response.headers.get('x-vercel-error')?.trim();
+  if (vercelError) {
+    return `${actionLabel} failed (HTTP ${response.status} · ${vercelError}). Check Vercel Functions Logs for details.`;
+  }
+  const trimmed = rawText.trim();
+  if (trimmed && !trimmed.startsWith('<') && trimmed.length <= 140) {
+    return `${actionLabel} failed (HTTP ${response.status}): ${trimmed}`;
+  }
+  return `${actionLabel} failed (HTTP ${response.status}). The server crashed before responding — please push the latest code and check Vercel Functions Logs.`;
+}
+
+async function parseJsonResponse(response: Response): Promise<{
+  data: { url?: string; error?: string };
+  rawText: string;
+}> {
+  const rawText = await response.text().catch(() => '');
+  if (!rawText) {
+    return { data: {}, rawText: '' };
+  }
+  try {
+    const parsed = JSON.parse(rawText) as { url?: string; error?: string };
+    return { data: parsed && typeof parsed === 'object' ? parsed : {}, rawText };
+  } catch {
+    return { data: {}, rawText };
+  }
+}
+
 export async function createCheckoutSession(
   interval: BillingInterval
 ): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
@@ -59,17 +91,14 @@ export async function createCheckoutSession(
       body: JSON.stringify({ interval }),
     });
 
-    const data = (await response.json().catch(() => ({}))) as {
-      url?: string;
-      error?: string;
-    };
+    const { data, rawText } = await parseJsonResponse(response);
 
     if (!response.ok || !data.url) {
       return {
         ok: false,
         error:
           data.error ||
-          `Unable to start Stripe Checkout right now (HTTP ${response.status}). Please verify Vercel environment variables and redeploy.`,
+          extractFallbackErrorMessage(response, rawText, 'Stripe Checkout'),
       };
     }
 
@@ -96,17 +125,14 @@ export async function createBillingPortalSession(): Promise<
       headers,
     });
 
-    const data = (await response.json().catch(() => ({}))) as {
-      url?: string;
-      error?: string;
-    };
+    const { data, rawText } = await parseJsonResponse(response);
 
     if (!response.ok || !data.url) {
       return {
         ok: false,
         error:
           data.error ||
-          `Unable to open billing management right now (HTTP ${response.status}). Please try again shortly.`,
+          extractFallbackErrorMessage(response, rawText, 'Billing management'),
       };
     }
 
